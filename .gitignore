@@ -1,0 +1,21 @@
+# Secrets
+.env
+backend/.env
+
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+
+# Runtime artifacts
+backend/audio_cache/
+backend/*.db
+backend/*.sqlite3
+evals/output/
+*.wav
+*.mp3
