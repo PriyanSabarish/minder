@@ -1,0 +1,10 @@
+{
+  "name": "Roast Reminder",
+  "short_name": "Roast",
+  "description": "Voice-first AI reminder and accountability PWA powered by Sarvam AI",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "orientation": "portrait"
+}
