@@ -1,0 +1,172 @@
+/**
+ * Browser TTS playback orchestrator connecting apiClient, audioPlayer, and useRoastStore.
+ * Supports both REST (/api/tts) and streaming (/api/tts/stream), cancels overlapping clips
+ * cleanly, and updates live audio/telemetry state in the store.
+ */
+
+import { ApiError, apiClient } from '../core/apiClient';
+import { useRoastStore } from '../core/store';
+import {
+  BULBUL_MAX_CHARS,
+  type BulbulProSpeaker,
+  type ToneMode,
+} from '../core/types';
+import { getVoicePack, resolveSpeakerForTone } from '../core/voicePacks';
+import { audioPlayer } from './audioPlayer';
+
+export interface SpeakClipOptions {
+  clipId: string;
+  text: string;
+  toneMode: ToneMode;
+  lateNight?: boolean;
+  forceNewTake?: boolean;
+  overrideSpeaker?: BulbulProSpeaker;
+}
+
+let audioSubscriptionBound = false;
+
+export function bindAudioPlayerToStore(): () => void {
+  if (audioSubscriptionBound) {
+    return () => {};
+  }
+  audioSubscriptionBound = true;
+  const unsub = audioPlayer.subscribe((snapshot) => {
+    useRoastStore
+      .getState()
+      .setAudioState(snapshot.status, snapshot.activeClipId, snapshot.error);
+  });
+  return () => {
+    audioSubscriptionBound = false;
+    unsub();
+  };
+}
+
+export async function speakClip(options: SpeakClipOptions): Promise<void> {
+  const store = useRoastStore.getState();
+  const trimmed = options.text.trim();
+  if (!trimmed) {
+    return;
+  }
+
+  // Toggle stop if tapping the currently active clip while playing/loading
+  const current = audioPlayer.getState();
+  if (
+    current.activeClipId === options.clipId &&
+    (current.status === 'playing' || current.status === 'loading') &&
+    !options.forceNewTake
+  ) {
+    audioPlayer.stop();
+    return;
+  }
+
+  if (trimmed.length > BULBUL_MAX_CHARS) {
+    store.setToast(`Bulbul v4 Pro limit is ${BULBUL_MAX_CHARS} chars (tags included).`);
+    return;
+  }
+
+  const settings = store.voiceSettings;
+  const pack = getVoicePack(settings.packId);
+  const effectiveTone: ToneMode =
+    settings.packId === 'gentle_only' ? 'gentle' : options.toneMode;
+  const speaker = resolveSpeakerForTone(settings, effectiveTone, {
+    lateNight: options.lateNight,
+    overrideSpeaker: options.overrideSpeaker,
+  });
+
+  const token = audioPlayer.beginLoading(options.clipId);
+  const useStream =
+    settings.streamingPreferred &&
+    Boolean(store.health?.streaming_enabled) &&
+    !options.forceNewTake;
+
+  try {
+    if (useStream) {
+      const streamRes = await apiClient.streamTTS({
+        text: trimmed,
+        language_code: pack.languageCode,
+        speaker,
+        pace: settings.pace,
+        pitch: settings.pitch,
+        loudness: settings.loudness,
+        speech_sample_rate: 22050,
+        output_audio_codec: 'mp3',
+      });
+
+      if (!audioPlayer.isCurrentToken(token)) {
+        void streamRes.stream?.cancel().catch(() => {});
+        return;
+      }
+
+      const takeNum = store.nextTakeNumber(`${speaker}|${trimmed}`, false);
+      store.recordAudioClip({
+        clipId: options.clipId,
+        script: trimmed,
+        speaker,
+        language_code: pack.languageCode,
+        tone_mode: effectiveTone,
+        request_id: 'stream',
+        warnings: streamRes.warnings,
+        latency_ms: streamRes.latencyMs,
+        cached: false,
+        take_number: takeNum,
+        streamed: true,
+        content_type: streamRes.contentType,
+        created_at: new Date().toISOString(),
+      });
+
+      await audioPlayer.playStream(streamRes, options.clipId, token);
+      return;
+    }
+
+    const res = await apiClient.synthesizeTTS({
+      text: trimmed,
+      language_code: pack.languageCode,
+      speaker,
+      pace: settings.pace,
+      pitch: settings.pitch,
+      loudness: settings.loudness,
+      speech_sample_rate: 22050,
+      output_audio_codec: 'wav',
+      force_new_take: Boolean(options.forceNewTake),
+    });
+
+    if (!audioPlayer.isCurrentToken(token)) {
+      return;
+    }
+
+    store.recordAudioClip({
+      clipId: options.clipId,
+      script: trimmed,
+      speaker: res.speaker,
+      language_code: res.language_code,
+      tone_mode: effectiveTone,
+      request_id: res.request_id,
+      warnings: res.warnings,
+      latency_ms: res.latency_ms,
+      cached: res.cached,
+      take_number: res.take_number,
+      streamed: false,
+      audio_base64: res.audio_base64,
+      content_type: res.content_type,
+      created_at: new Date().toISOString(),
+    });
+
+    await audioPlayer.playTtsResponse(res, options.clipId, token);
+  } catch (err) {
+    if (!audioPlayer.isCurrentToken(token)) {
+      return;
+    }
+    audioPlayer.stop();
+    if (err instanceof ApiError) {
+      const retryNote =
+        err.retryAfterSeconds !== undefined
+          ? ` Retry in ${err.retryAfterSeconds}s.`
+          : '';
+      store.setToast(`Voice error (${err.status || err.code}): ${err.message}${retryNote}`);
+    } else {
+      store.setToast(
+        err instanceof Error ? `Voice error: ${err.message}` : 'Voice playback failed.',
+      );
+    }
+  }
+}

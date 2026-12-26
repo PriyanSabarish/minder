@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "check:core": "node scripts/check-core-boundary.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },
