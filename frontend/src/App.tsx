@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { bindBrowserStorageToStore } from './adapters/storage';
 import { bindAudioPlayerToStore } from './adapters/ttsController';
+import { HarnessPanel } from './components/harness/HarnessPanel';
 import { AddSheet } from './components/phone/AddSheet';
 import { AllRemindersView } from './components/phone/AllRemindersView';
 import { FloatingDock } from './components/phone/FloatingDock';
@@ -28,9 +29,6 @@ function computeDesktopScale(): number {
 }
 
 export function App() {
-  const health = useRoastStore((s) => s.health);
-  const lastClip = useRoastStore((s) => s.lastClip);
-  const lastPrism = useRoastStore((s) => s.lastPrism);
   const activeView = useRoastStore((s) => s.activeView);
   const toastMessage = useRoastStore((s) => s.toastMessage);
   const setToast = useRoastStore((s) => s.setToast);
@@ -83,7 +81,6 @@ export function App() {
     el.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
   }, []);
 
-  const isLive = Boolean(health?.sarvam_key_configured);
   const isTodayPushed = activeView === 'all' || activeView === 'group';
 
   return (
@@ -160,117 +157,8 @@ export function App() {
           </div>
         </div>
 
-        {/* RIGHT (Desktop >= 960px only): Phase 3 Harness Stage Slot */}
-        <aside className="panel" aria-label="Bulbul v4 Pro Harness — Phase 3">
-          <div className="phead">
-            <span className={`badge${isLive ? ' live' : ''}`}>
-              <i aria-hidden="true" />
-              {isLive
-                ? 'bulbul:v4-pro · Live FastAPI'
-                : health
-                  ? 'FastAPI Connected · Key Missing'
-                  : 'FastAPI Offline'}
-            </span>
-            <h1>Bulbul v4 Pro Harness &mdash; Phase 3</h1>
-            <p>
-              Two-column desktop stage shell locked in. Interactive 12-tag sandbox,
-              parallel multi-take comparator, Mayura 3-script A/B/C, and Markdown feedback
-              exporter mount here in Phase 3.
-            </p>
-          </div>
-
-          <section className="hcard">
-            <div className="hcard-hd">
-              <h2>Live Telemetry</h2>
-              <span className="hmeta">
-                {health?.streaming_enabled ? 'REST + HTTP stream' : 'REST /api/tts'}
-              </span>
-            </div>
-            <div className="tel-grid">
-              <div className="tel">
-                <span>Latency</span>
-                <strong>{lastClip ? `${Math.round(lastClip.latency_ms)} ms` : '-- ms'}</strong>
-              </div>
-              <div className="tel">
-                <span>Take #</span>
-                <strong>{lastClip ? `#${lastClip.take_number}` : '--'}</strong>
-              </div>
-              <div className="tel">
-                <span>Tone</span>
-                <strong>{lastClip ? lastClip.tone_mode.toUpperCase() : 'IDLE'}</strong>
-              </div>
-              <div className="tel">
-                <span>Warnings</span>
-                <strong
-                  style={{
-                    color: lastClip && lastClip.warnings.length > 0 ? '#F5B041' : '#F2F2F2',
-                  }}
-                >
-                  {lastClip ? lastClip.warnings.length : 0}
-                </strong>
-              </div>
-            </div>
-
-            {lastClip ? (
-              <>
-                <div className="clip-box">
-                  <div>{lastClip.script}</div>
-                  <div className="clip-meta">
-                    <span>
-                      {lastClip.speaker} ({lastClip.language_code})
-                    </span>
-                    <span>req: {lastClip.request_id}</span>
-                    <span>{lastClip.cached ? 'cached' : 'live'}</span>
-                  </div>
-                </div>
-                {lastClip.warnings.length > 0 ? (
-                  <div className="warn-banner">
-                    warnings: {lastClip.warnings.join(' | ')}
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <p className="hplaceholder-copy" style={{ marginTop: 10 }}>
-                Tap Speak on the greeting, Play on a carousel card, preview in Add Sheet, or
-                +1z on a task to audition <code>bulbul:v4-pro</code> and inspect live
-                telemetry.
-              </p>
-            )}
-          </section>
-
-          <section className="hcard">
-            <div className="hcard-hd">
-              <h2>Sarvam Prism Safety Gate</h2>
-              <span className="hmeta">distress_floor &ge; 0.35</span>
-            </div>
-            {lastPrism ? (
-              <p className="hplaceholder-copy">
-                Routed to <strong>{lastPrism.routed_state.toUpperCase()}</strong> &middot;
-                distress {Math.round(lastPrism.distress_floor.noul * 100)}% &middot;
-                {lastPrism.safety_override_triggered
-                  ? ' Safety override forced Gentle mode (--t: 0).'
-                  : ` bucket ${lastPrism.excuse_bucket.choice} (${Math.round(
-                      lastPrism.excuse_bucket.confidence * 100,
-                    )}%).`}
-              </p>
-            ) : (
-              <ul className="hplaceholder-list">
-                <li>
-                  Voice &amp; Settings Deck <span>Phase 3</span>
-                </li>
-                <li>
-                  12-Tag Sandbox &amp; Multi-Take A/B/C <span>Phase 3</span>
-                </li>
-                <li>
-                  Mayura 3-Script &amp; Whisper Matrix <span>Phase 3</span>
-                </li>
-                <li>
-                  Feedback Log &amp; .md Export <span>Phase 3</span>
-                </li>
-              </ul>
-            )}
-          </section>
-        </aside>
+        {/* RIGHT (Desktop >= 960px strictly; zero harness DOM on mobile < 960px) */}
+        {isDesktop ? <HarnessPanel /> : null}
       </main>
     </div>
   );

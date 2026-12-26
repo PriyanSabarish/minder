@@ -713,7 +713,22 @@ export interface ActiveAudioClip {
   streamed: boolean;
   audio_base64?: string;
   content_type?: string;
+  pace?: number;
+  pitch?: number;
+  loudness?: number;
+  scenario?: string;
   created_at: string;
+}
+
+export interface GreetingScenario {
+  id: string;
+  label: string;
+  line1: string;
+  bold: string;
+  grey: string;
+  tone: ToneMode;
+  lateNight: boolean;
+  tts: string;
 }
 
 export interface VoiceSettings {

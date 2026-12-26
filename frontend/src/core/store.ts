@@ -33,7 +33,15 @@ import {
   type VoicePackId,
   type VoiceSettings,
 } from './types';
-import { DEFAULT_VOICE_SETTINGS, getVoicePack } from './voicePacks';
+import {
+  DEFAULT_VOICE_SETTINGS,
+  GREETING_SCENARIOS,
+  buildDemoSeedTasks,
+  getVoicePack,
+} from './voicePacks';
+
+export const DEFAULT_SANDBOX_SCRIPT =
+  '<angry>Stats assignment... three snoozes! [SIGH]</angry> Just open question one.';
 
 export const PREFERENCES_STORAGE_KEY = 'roast_reminder_preferences_v1';
 export const HABITS_STORAGE_KEY = 'roast_reminder_habits_v1';
@@ -220,6 +228,12 @@ export interface RoastStoreState {
   // Active voice pack & Bulbul settings
   voiceSettings: VoiceSettings;
   lateNightMode: boolean;
+  greetingScenarioIndex: number | null;
+  greetingReplayNonce: number;
+
+  // Tag sandbox shared script
+  sandboxScript: string;
+  sandboxSourceLabel: string | null;
 
   // Audio playback & Bulbul telemetry
   audioStatus: AudioPlaybackStatus;
@@ -278,6 +292,9 @@ export interface RoastStoreActions {
   selectVoicePack: (packId: VoicePackId) => void;
   updateVoiceSettings: (patch: Partial<VoiceSettings>) => void;
   setLateNightMode: (enabled: boolean) => void;
+  triggerGreetingScenario: (index: number | null) => void;
+  setSandboxScript: (script: string, sourceLabel?: string | null) => void;
+  resetDemoState: () => Promise<void>;
 
   // Audio playback state & telemetry
   setAudioState: (
@@ -339,6 +356,11 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
 
   voiceSettings: { ...DEFAULT_VOICE_SETTINGS },
   lateNightMode: false,
+  greetingScenarioIndex: null,
+  greetingReplayNonce: 0,
+
+  sandboxScript: DEFAULT_SANDBOX_SCRIPT,
+  sandboxSourceLabel: null,
 
   audioStatus: 'idle',
   activeClipId: null,
@@ -689,6 +711,66 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
 
   setLateNightMode: (enabled) => {
     set({ lateNightMode: enabled });
+  },
+
+  triggerGreetingScenario: (index) => {
+    if (index === null) {
+      set((state) => ({
+        greetingScenarioIndex: null,
+        lateNightMode: false,
+        greetingReplayNonce: state.greetingReplayNonce + 1,
+      }));
+      return;
+    }
+    const clamped = Math.max(0, Math.min(GREETING_SCENARIOS.length - 1, index));
+    const scenario = GREETING_SCENARIOS[clamped];
+    set((state) => ({
+      greetingScenarioIndex: clamped,
+      lateNightMode: scenario.lateNight,
+      greetingReplayNonce: state.greetingReplayNonce + 1,
+    }));
+  },
+
+  setSandboxScript: (script, sourceLabel = null) => {
+    set({ sandboxScript: script, sandboxSourceLabel: sourceLabel });
+  },
+
+  resetDemoState: async () => {
+    const existing = await boundClient.listTasks({ ordered: false });
+    if (existing.length > 0) {
+      await Promise.allSettled(existing.map((t) => boundClient.deleteTask(t.id)));
+    }
+    const seedPayloads = buildDemoSeedTasks(new Date());
+    const created: TaskRecord[] = [];
+    for (const payload of seedPayloads) {
+      const task = await boundClient.createTask(payload);
+      created.push(task);
+    }
+    const sorted = sortTasksByPriority(created);
+    const resetHabits = DEFAULT_HABITS.map((h) => ({ ...h }));
+    persistHabits(resetHabits);
+
+    set((state) => ({
+      tasks: sorted,
+      habits: resetHabits,
+      carouselStates: syncCarouselStates(sorted, {}),
+      carouselIndex: 0,
+      promotedTaskId: null,
+      excuseDrafts: {},
+      recentExcusesByTask: {},
+      carouselScripts: {},
+      lastPrism: null,
+      lastPrismInput: null,
+      prismError: null,
+      greetingScenarioIndex: null,
+      lateNightMode: false,
+      greetingReplayNonce: state.greetingReplayNonce + 1,
+      activeView: 'today',
+      selectedGroup: null,
+      sandboxScript: DEFAULT_SANDBOX_SCRIPT,
+      sandboxSourceLabel: null,
+    }));
+    await get().loadInsights();
   },
 
   // -- Audio Playback & Telemetry -------------------------------------------

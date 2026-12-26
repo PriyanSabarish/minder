@@ -4,7 +4,11 @@ import { speakClip } from '../../adapters/ttsController';
 import { partitionTodayTasks } from '../../core/ordering';
 import { useRoastStore } from '../../core/store';
 import type { ToneMode } from '../../core/types';
-import { getVoicePack, selectScriptText } from '../../core/voicePacks';
+import {
+  GREETING_SCENARIOS,
+  getVoicePack,
+  selectScriptText,
+} from '../../core/voicePacks';
 
 interface GreetingScript {
   line1: string;
@@ -44,6 +48,8 @@ export function TypewriterGreeting() {
   const promotedTaskId = useRoastStore((s) => s.promotedTaskId);
   const voiceSettings = useRoastStore((s) => s.voiceSettings);
   const lateNightMode = useRoastStore((s) => s.lateNightMode);
+  const greetingScenarioIndex = useRoastStore((s) => s.greetingScenarioIndex);
+  const greetingReplayNonce = useRoastStore((s) => s.greetingReplayNonce);
   const audioStatus = useRoastStore((s) => s.audioStatus);
   const activeClipId = useRoastStore((s) => s.activeClipId);
 
@@ -55,6 +61,21 @@ export function TypewriterGreeting() {
   const dateLabel = useMemo(() => formatTodayDate(new Date()), []);
 
   const scenario: GreetingScript = useMemo(() => {
+    if (
+      greetingScenarioIndex !== null &&
+      GREETING_SCENARIOS[greetingScenarioIndex]
+    ) {
+      const explicit = GREETING_SCENARIOS[greetingScenarioIndex];
+      return {
+        line1: explicit.line1,
+        bold: explicit.bold,
+        grey: explicit.grey,
+        tts: explicit.tts,
+        tone: explicit.tone,
+        lateNight: explicit.lateNight,
+      };
+    }
+
     const pack = getVoicePack(voiceSettings.packId);
     const packGreeting = pack.greeting(lateNightMode);
     const packTts = selectScriptText(packGreeting, voiceSettings.nativeScript);
@@ -122,7 +143,13 @@ export function TypewriterGreeting() {
       tone: 'roast',
       lateNight: false,
     };
-  }, [carouselCount, lateNightMode, voiceSettings.nativeScript, voiceSettings.packId]);
+  }, [
+    carouselCount,
+    greetingScenarioIndex,
+    lateNightMode,
+    voiceSettings.nativeScript,
+    voiceSettings.packId,
+  ]);
 
   const [phase, setPhase] = useState<'line1' | 'exit' | 'line2' | 'done'>(() =>
     prefersReducedMotion() ? 'done' : 'line1',
@@ -222,7 +249,7 @@ export function TypewriterGreeting() {
     return () => {
       clearTimers();
     };
-  }, [clearTimers, scenario]);
+  }, [clearTimers, greetingReplayNonce, scenario]);
 
   useEffect(() => {
     const lineEl = lineRef.current;
