@@ -333,6 +333,25 @@ export class BrowserAudioPlayer {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  /**
+   * Trigger a browser download of a UTF-8 text/Markdown file (e.g. BULBUL_V4_PRO_FEEDBACK.md).
+   */
+  downloadTextFile(
+    content: string,
+    filename: string,
+    mimeType = 'text/markdown;charset=utf-8',
+  ): void {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   private async playBlobInternal(blob: Blob, clipId: string, token: number): Promise<void> {
     this.cleanupActiveMedia();
     if (!this.isCurrentToken(token)) {

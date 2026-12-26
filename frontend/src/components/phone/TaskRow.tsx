@@ -1,11 +1,10 @@
 import { useMemo, useState } from 'react';
 
-import { speakClip } from '../../adapters/ttsController';
-import { apiClient } from '../../core/apiClient';
+import { escalateTaskSnooze } from '../../adapters/ttsController';
 import { parseIsoTimestamp } from '../../core/ordering';
 import { useRoastStore } from '../../core/store';
-import type { NumericRoastLevel, TaskRecord, ToneMode } from '../../core/types';
-import { getVoicePack, selectScriptText } from '../../core/voicePacks';
+import type { TaskRecord } from '../../core/types';
+import { getVoicePack } from '../../core/voicePacks';
 
 interface TaskRowProps {
   task: TaskRecord;
@@ -52,8 +51,6 @@ function formatShortDue(dueAt: string | null): string {
 export function TaskRow({ task, showGroupSubtitle = false, onPromoted }: TaskRowProps) {
   const voiceSettings = useRoastStore((s) => s.voiceSettings);
   const toggleTaskDone = useRoastStore((s) => s.toggleTaskDone);
-  const snoozeTask = useRoastStore((s) => s.snoozeTask);
-  const setCarouselScript = useRoastStore((s) => s.setCarouselScript);
   const setToast = useRoastStore((s) => s.setToast);
 
   const [checked, setChecked] = useState(false);
@@ -128,84 +125,7 @@ export function TaskRow({ task, showGroupSubtitle = false, onPromoted }: TaskRow
     }
     setSnoozing(true);
     try {
-      const updated = await snoozeTask(task.id);
-      if (!updated) {
-        return;
-      }
-
-      const nextCount = updated.snooze_count;
-      const isGentle = updated.gentle_mode || voiceSettings.packId === 'gentle_only';
-      const toneMode: ToneMode = isGentle
-        ? 'gentle'
-        : nextCount >= 3
-          ? 'roast'
-          : nextCount === 2
-            ? 'tease'
-            : 'calm';
-
-      const numericLevel: NumericRoastLevel = isGentle
-        ? 0
-        : nextCount >= 3
-          ? 3
-          : nextCount === 2
-            ? 2
-            : 1;
-
-      if (nextCount >= 3) {
-        setToast(`${task.title}: Dodged (${nextCount}×) → promoted to carousel`);
-        onPromoted?.();
-      } else if (nextCount === 2) {
-        setToast(`${task.title}: Snooze 2 (Sarcastic)`);
-      } else {
-        setToast(`${task.title}: Snooze 1 (Calm)`);
-      }
-
-      let scriptToSpeak: string;
-      if (isGentle) {
-        scriptToSpeak = selectScriptText(
-          pack.roastPreview(task.title, 'gentle'),
-          voiceSettings.nativeScript,
-        );
-      } else if (nextCount === 1) {
-        scriptToSpeak = selectScriptText(
-          pack.calmPreview(task.title, dueLabel === 'No time' ? null : dueLabel),
-          voiceSettings.nativeScript,
-        );
-      } else {
-        const fallbackVariant =
-          nextCount >= 3
-            ? pack.roastPreview(task.title, task.roast_level)
-            : pack.sarcasticNudge(task.title);
-        scriptToSpeak = selectScriptText(fallbackVariant, voiceSettings.nativeScript);
-
-        try {
-          const roastRes = await apiClient.generateRoast({
-            task: task.title,
-            snooze_count: nextCount,
-            tone_mode: toneMode,
-            roast_level: numericLevel,
-            voice_pack: voiceSettings.packId,
-            language_code: pack.languageCode,
-            native_script: voiceSettings.nativeScript,
-            late_night: false,
-          });
-          if (roastRes.script.trim()) {
-            scriptToSpeak = roastRes.script.trim();
-          }
-        } catch {
-          // Fall back cleanly to voice pack script when 105B is offline or rate-limited
-        }
-      }
-
-      if (nextCount >= 3) {
-        setCarouselScript(task.id, scriptToSpeak);
-      }
-
-      void speakClip({
-        clipId: nextCount >= 3 ? `card:${task.id}` : `snooze:${task.id}:${nextCount}`,
-        text: scriptToSpeak,
-        toneMode,
-      });
+      await escalateTaskSnooze(task, { onPromoted });
     } catch {
       setToast('Could not snooze reminder.');
     } finally {

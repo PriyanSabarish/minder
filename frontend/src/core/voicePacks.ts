@@ -7,7 +7,9 @@ import type {
   BulbulLanguageCode,
   BulbulProSpeaker,
   CarouselState,
+  GreetingScenario,
   RoastLevelName,
+  TaskCreate,
   ToneMode,
   VoicePackId,
   VoiceSettings,
@@ -381,4 +383,141 @@ export function resolveSpeakerForTone(
     return pack.gentleSpeaker;
   }
   return settings.speaker;
+}
+
+export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
+  {
+    id: 'overdue',
+    label: 'Overdue task',
+    line1: 'Hey, Priyan.',
+    bold: 'We need',
+    grey: ' to talk.',
+    tone: 'roast',
+    lateNight: false,
+    tts: '<angry>Hey, Priyan... [SIGH]</angry> We need to talk.',
+  },
+  {
+    id: 'back_after_snooze',
+    label: 'Back after snoozing',
+    line1: 'Oh, hi.',
+    bold: 'Oh.',
+    grey: ' You’re back.',
+    tone: 'tease',
+    lateNight: false,
+    tts: "<confused>Oh, hi. [LAUGH] Oh... you're back.",
+  },
+  {
+    id: 'several_dodged',
+    label: 'Several dodged',
+    line1: 'Evening, Priyan.',
+    bold: 'Three things',
+    grey: ' are judging you.',
+    tone: 'roast',
+    lateNight: false,
+    tts: '<fear>Evening, Priyan... three things are judging you.',
+  },
+  {
+    id: 'late_night_whisper',
+    label: 'Late night (<whisper>)',
+    line1: 'Hey, Priyan.',
+    bold: '11:47 pm.',
+    grey: ' Still up.',
+    tone: 'calm',
+    lateNight: true,
+    tts: '<whisper>Hey, Priyan... eleven forty seven PM. Still up?',
+  },
+  {
+    id: 'morning',
+    label: 'Morning',
+    line1: 'Morning, Priyan.',
+    bold: 'Fresh start.',
+    grey: ' Same list.',
+    tone: 'tease',
+    lateNight: false,
+    tts: '<happy>Morning, Priyan! Fresh start.</happy> [SIGH] Same list.',
+  },
+  {
+    id: 'nothing_dodged',
+    label: 'Nothing dodged',
+    line1: 'Evening, Priyan.',
+    bold: 'Suspiciously',
+    grey: ' productive.',
+    tone: 'calm',
+    lateNight: false,
+    tts: '<happy>Evening, Priyan. [LAUGH] Suspiciously productive today.',
+  },
+] as const;
+
+export function buildDemoSeedTasks(now: Date = new Date()): TaskCreate[] {
+  const offsetHours = (hours: number) =>
+    new Date(now.getTime() + hours * 60 * 60 * 1000).toISOString();
+
+  return [
+    {
+      title: 'Stats assignment',
+      group_name: 'Assignments',
+      due_at: offsetHours(48),
+      important: true,
+      roast_level: 'brutal',
+      snooze_count: 3,
+      notes: 'Dodged 3 times — carousel lead card.',
+    },
+    {
+      title: 'Reply to landlord',
+      group_name: 'People & admin',
+      due_at: offsetHours(-52),
+      important: false,
+      roast_level: 'medium',
+      snooze_count: 2,
+      notes: 'Overdue by 2 days.',
+    },
+    {
+      title: 'Reply to Mia',
+      group_name: 'People & admin',
+      due_at: offsetHours(-28),
+      important: true,
+      roast_level: 'medium',
+      snooze_count: 2,
+    },
+    {
+      title: 'Week 11 lecture notes',
+      group_name: 'Assignments',
+      due_at: offsetHours(3.5),
+      important: false,
+      roast_level: 'medium',
+      snooze_count: 0,
+    },
+    {
+      title: 'Class test',
+      group_name: 'Assignments',
+      due_at: offsetHours(15),
+      important: true,
+      roast_level: 'medium',
+      snooze_count: 0,
+    },
+    {
+      title: 'Call home',
+      group_name: 'People & admin',
+      due_at: offsetHours(3),
+      important: false,
+      roast_level: 'medium',
+      snooze_count: 1,
+    },
+    {
+      title: 'Take bins out',
+      group_name: 'Chores',
+      due_at: offsetHours(2),
+      important: false,
+      roast_level: 'medium',
+      snooze_count: 2,
+    },
+    {
+      title: 'Laundry',
+      group_name: 'Chores',
+      due_at: offsetHours(4.5),
+      important: false,
+      roast_level: 'gentle',
+      snooze_count: 0,
+    },
+  ];
 }
