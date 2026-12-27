@@ -9,7 +9,8 @@ import {
 import { ApiError, apiClient } from '../../core/apiClient';
 import { parseIsoTimestamp } from '../../core/ordering';
 import { useRoastStore } from '../../core/store';
-import type { RoastLevelName } from '../../core/types';
+import { stripBulbulTags } from '../../core/tagLinter';
+import type { NumericRoastLevel, RoastLevelName, ToneMode } from '../../core/types';
 import { getVoicePack, selectScriptText } from '../../core/voicePacks';
 
 type DayOption = 'today' | 'tomorrow' | 'fri' | 'custom' | 'none';
@@ -21,11 +22,42 @@ const TIME_PRESETS: ReadonlyArray<{ hour: number; minute: number }> = [
   { hour: 20, minute: 0 },
 ];
 
-const NUDGE_OFFSETS: ReadonlyArray<{ label: string; minutes: number }> = [
-  { label: '1 hour before', minutes: 60 },
-  { label: '30 min before', minutes: 30 },
-  { label: 'At time', minutes: 0 },
+const NUDGE_OFFSETS: ReadonlyArray<{ label: string; shortLabel: string; minutes: number }> = [
+  { label: '1 hour before', shortLabel: '1h before', minutes: 60 },
+  { label: '30 min before', shortLabel: '30m before', minutes: 30 },
+  { label: 'At time', shortLabel: 'At time', minutes: 0 },
 ];
+
+function formatLocalIsoWithOffset(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const year = date.getFullYear();
+  const month = pad(date.getMonth() + 1);
+  const day = pad(date.getDate());
+  const hours = pad(date.getHours());
+  const minutes = pad(date.getMinutes());
+  const seconds = pad(date.getSeconds());
+
+  const offsetMin = -date.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const offH = pad(Math.floor(absMin / 60));
+  const offM = pad(absMin % 60);
+
+  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}${sign}${offH}:${offM}`;
+}
+
+function snapNudgeOffsetIndex(minutes: number): number {
+  let bestIdx = 0;
+  let bestDiff = Math.abs(NUDGE_OFFSETS[0].minutes - minutes);
+  for (let i = 1; i < NUDGE_OFFSETS.length; i += 1) {
+    const diff = Math.abs(NUDGE_OFFSETS[i].minutes - minutes);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
 
 const GROUPS = ['Assignments', 'People & admin', 'Chores', 'Other'] as const;
 
@@ -34,6 +66,11 @@ const ROAST_LEVELS: ReadonlyArray<{ id: RoastLevelName; label: string }> = [
   { id: 'medium', label: 'Medium' },
   { id: 'brutal', label: 'Brutal' },
 ];
+
+function hasMeaningfulTranscript(text: string): boolean {
+  const matches = text.match(/[\p{L}\p{N}]/gu);
+  return (matches?.length ?? 0) >= 2;
+}
 
 function formatClock12(hour: number, minute: number): { digits: string; period: 'AM' | 'PM' } {
   const normalizedMin = ((hour * 60 + minute) % 1440 + 1440) % 1440;
@@ -113,14 +150,23 @@ export function AddSheet() {
   const [recording, setRecording] = useState(false);
   const [parsingVoice, setParsingVoice] = useState(false);
   const [voiceHint, setVoiceHint] = useState<string | null>(null);
+  const [rawTranscript, setRawTranscript] = useState<string | null>(null);
+  const [previewCache, setPreviewCache] = useState<Record<string, string>>({});
+  const [loadingPreview, setLoadingPreview] = useState<{
+    calm: boolean;
+    roast: boolean;
+  }>({ calm: false, roast: false });
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const previewCacheRef = useRef<Record<string, string>>({});
+  previewCacheRef.current = previewCache;
 
   // Sync default roast level and scroll to top each time sheet opens
   useEffect(() => {
     if (addSheetOpen) {
       setRoastLevel(voiceSettings.defaultRoastLevel);
       setVoiceHint(null);
+      setRawTranscript(null);
       if (bodyRef.current) {
         bodyRef.current.scrollTop = 0;
       }
@@ -149,10 +195,134 @@ export function AddSheet() {
     [pack, previewTitle, roastLevel],
   );
 
-  const calmScript = selectScriptText(calmVariant, voiceSettings.nativeScript);
-  const roastScript = selectScriptText(roastVariant, voiceSettings.nativeScript);
+  const calmScriptFallback = selectScriptText(calmVariant, voiceSettings.nativeScript);
+  const roastScriptFallback = selectScriptText(roastVariant, voiceSettings.nativeScript);
   const isGentlePreview =
     roastLevel === 'gentle' || voiceSettings.packId === 'gentle_only';
+
+  const trimmedTitle = title.trim();
+  const calmToneMode: ToneMode =
+    voiceSettings.packId === 'gentle_only' ? 'gentle' : 'calm';
+  const roastToneMode: ToneMode = isGentlePreview ? 'gentle' : 'roast';
+
+  const buildPreviewKey = useCallback(
+    (
+      taskTitle: string,
+      lvl: RoastLevelName,
+      tone: ToneMode,
+    ): string =>
+      `${taskTitle}|${voiceSettings.packId}|${voiceSettings.nativeScript}|${lvl}|${tone}`,
+    [voiceSettings.nativeScript, voiceSettings.packId],
+  );
+
+  const cachedCalmScript = trimmedTitle
+    ? previewCache[buildPreviewKey(trimmedTitle, roastLevel, calmToneMode)] ?? null
+    : null;
+  const cachedRoastScript = trimmedTitle
+    ? previewCache[buildPreviewKey(trimmedTitle, roastLevel, roastToneMode)] ?? null
+    : null;
+
+  const rawRoastScript = cachedRoastScript ?? roastScriptFallback;
+  const roastScript = isGentlePreview ? stripBulbulTags(rawRoastScript) : rawRoastScript;
+  const calmDisplayText = stripBulbulTags(cachedCalmScript ?? calmScriptFallback);
+  const roastDisplayText = stripBulbulTags(roastScript);
+
+  const fetchLivePreview = useCallback(
+    async (
+      taskTitle: string,
+      lvl: RoastLevelName,
+      slot: 'calm' | 'roast',
+    ): Promise<string | null> => {
+      const clean = taskTitle.trim();
+      if (!clean) {
+        return null;
+      }
+      const gentleSlot =
+        slot === 'calm'
+          ? voiceSettings.packId === 'gentle_only'
+          : lvl === 'gentle' || voiceSettings.packId === 'gentle_only';
+      const toneMode: ToneMode = gentleSlot
+        ? 'gentle'
+        : slot === 'calm'
+          ? 'calm'
+          : 'roast';
+      const cacheKey = buildPreviewKey(clean, lvl, toneMode);
+      const existing = previewCacheRef.current[cacheKey];
+      if (existing) {
+        return existing;
+      }
+
+      const numericLevel: NumericRoastLevel = gentleSlot
+        ? 0
+        : slot === 'calm'
+          ? 1
+          : lvl === 'brutal'
+            ? 3
+            : 2;
+
+      setLoadingPreview((prev) => ({ ...prev, [slot]: true }));
+      try {
+        const res = await apiClient.generateRoast({
+          task: clean,
+          snooze_count: slot === 'calm' ? 1 : 3,
+          tone_mode: toneMode,
+          roast_level: numericLevel,
+          voice_pack: voiceSettings.packId,
+          language_code: pack.languageCode,
+          native_script: voiceSettings.nativeScript,
+          late_night: false,
+        });
+        const generated = res.script.trim();
+        if (!generated) {
+          return null;
+        }
+        setPreviewCache((prev) => ({ ...prev, [cacheKey]: generated }));
+        return generated;
+      } catch {
+        return null;
+      } finally {
+        setLoadingPreview((prev) => ({ ...prev, [slot]: false }));
+      }
+    },
+    [
+      buildPreviewKey,
+      pack.languageCode,
+      voiceSettings.nativeScript,
+      voiceSettings.packId,
+    ],
+  );
+
+  const handlePlayPreview = useCallback(
+    async (slot: 'calm' | 'roast') => {
+      const clipId = slot === 'calm' ? 'add-preview-calm' : 'add-preview-roast';
+      const toneMode = slot === 'calm' ? calmToneMode : roastToneMode;
+      const fallback = slot === 'calm' ? calmScriptFallback : roastScriptFallback;
+
+      let scriptToSpeak = fallback;
+      if (trimmedTitle) {
+        const live = await fetchLivePreview(trimmedTitle, roastLevel, slot);
+        if (live) {
+          scriptToSpeak = live;
+        }
+      }
+
+      await speakClip({
+        clipId,
+        text: scriptToSpeak,
+        toneMode,
+        scenario: `add_preview_${slot}`,
+      });
+    },
+    [
+      calmScriptFallback,
+      calmToneMode,
+      fetchLivePreview,
+      roastLevel,
+      roastScriptFallback,
+      roastToneMode,
+      trimmedTitle,
+    ],
+  );
 
   const handleClose = useCallback(() => {
     if (recording) {
@@ -178,20 +348,32 @@ export function AddSheet() {
           include_task_keyterms: true,
         });
         const transcript = stt.transcript.trim();
-        if (!transcript) {
-          setVoiceHint('Did not catch any speech. Tap mic to try again.');
-          setToast('No speech detected.');
+        setRawTranscript(transcript);
+
+        if (!hasMeaningfulTranscript(transcript)) {
+          const retryMsg = "Couldn't catch that — try again.";
+          setVoiceHint(retryMsg);
+          setToast(retryMsg);
           return;
         }
 
-        setVoiceHint(`Heard “${transcript}” — parsing via Sarvam 105B…`);
+        setVoiceHint('Parsing via Sarvam 105B…');
         const parsed = await apiClient.parseReminder({
           text: transcript,
-          reference_iso: new Date().toISOString(),
+          reference_iso: formatLocalIsoWithOffset(new Date()),
           available_groups: [...GROUPS],
         });
 
-        setTitle(parsed.title || transcript);
+        const parsedTitle = (parsed.title || '').trim();
+        if (parsed.understood === false || !parsedTitle) {
+          const retryMsg =
+            "Couldn't understand a reminder from that audio. Please try again.";
+          setVoiceHint(retryMsg);
+          setToast(retryMsg);
+          return;
+        }
+
+        setTitle(parsedTitle);
         setGroupName(parsed.group_name);
         setImportant(parsed.important);
         setRoastLevel(parsed.roast_level);
@@ -228,10 +410,53 @@ export function AddSheet() {
           });
         }
 
-        setVoiceHint('Parsed via Saaras v4 + Sarvam 105B.');
-        setToast('Parsed via Saaras + 105B');
+        let snappedNudgeShort: string | null = null;
+        if (
+          typeof parsed.first_nudge_minutes === 'number' &&
+          Number.isFinite(parsed.first_nudge_minutes)
+        ) {
+          const idx = snapNudgeOffsetIndex(parsed.first_nudge_minutes);
+          setNudgeIndex(idx);
+          snappedNudgeShort = NUDGE_OFFSETS[idx].shortLabel;
+        }
+
+        const roastLabel =
+          ROAST_LEVELS.find((lvl) => lvl.id === parsed.roast_level)?.label ??
+          parsed.roast_level;
+        const summaryParts: string[] = ['Parsed'];
+        if (typeof parsed.nudge_count === 'number' && parsed.nudge_count >= 1) {
+          summaryParts.push(
+            `${parsed.nudge_count} ${parsed.nudge_count === 1 ? 'nudge' : 'nudges'}`,
+          );
+        }
+        if (snappedNudgeShort) {
+          summaryParts.push(snappedNudgeShort);
+        }
+        summaryParts.push(roastLabel);
+
+        const summary =
+          summaryParts.length > 2
+            ? summaryParts.join(' · ')
+            : `Parsed via Saaras + 105B · ${roastLabel}`;
+
+        setVoiceHint(summary);
+        setToast(summary);
+
+        // Pre-fetch natural live preview lines right after voice dictation succeeds
+        if (parsedTitle) {
+          void Promise.allSettled([
+            fetchLivePreview(parsedTitle, parsed.roast_level, 'calm'),
+            fetchLivePreview(parsedTitle, parsed.roast_level, 'roast'),
+          ]);
+        }
       } catch (err) {
-        if (err instanceof ApiError) {
+        if (err instanceof ApiError && err.status === 422) {
+          const retryMsg =
+            err.message ||
+            "Couldn't understand a reminder from that audio. Please try again.";
+          setVoiceHint(retryMsg);
+          setToast(retryMsg);
+        } else if (err instanceof ApiError) {
           setVoiceHint(`Voice parse failed: ${err.message}`);
           setToast(`Parse error: ${err.message}`);
         } else {
@@ -242,7 +467,7 @@ export function AddSheet() {
         setParsingVoice(false);
       }
     },
-    [setToast],
+    [fetchLivePreview, setToast],
   );
 
   const handleMicClick = async () => {
@@ -260,6 +485,10 @@ export function AddSheet() {
       setToast('Microphone requires HTTPS and MediaRecorder support.');
       return;
     }
+
+    // Reset prior transcript and error/status hints before starting a new capture
+    setRawTranscript(null);
+    setVoiceHint(null);
 
     try {
       setRecording(true);
@@ -317,6 +546,7 @@ export function AddSheet() {
       setGroupName('Assignments');
       setImportant(true);
       setVoiceHint(null);
+      setRawTranscript(null);
       setAddSheetOpen(false);
       setToast(`Added to ${groupName}.`);
     } catch (err) {
@@ -330,9 +560,11 @@ export function AddSheet() {
 
   const calmClipId = 'add-preview-calm';
   const roastClipId = 'add-preview-roast';
-  const calmLoading = activeClipId === calmClipId && audioStatus === 'loading';
+  const calmLoading =
+    loadingPreview.calm || (activeClipId === calmClipId && audioStatus === 'loading');
   const calmPlaying = activeClipId === calmClipId && audioStatus === 'playing';
-  const roastLoading = activeClipId === roastClipId && audioStatus === 'loading';
+  const roastLoading =
+    loadingPreview.roast || (activeClipId === roastClipId && audioStatus === 'loading');
   const roastPlaying = activeClipId === roastClipId && audioStatus === 'playing';
 
   return (
@@ -397,6 +629,14 @@ export function AddSheet() {
           {voiceHint ??
             'Tap mic to dictate via Saaras + Sarvam 105B (e.g. "Reply to landlord tonight 8pm brutal")'}
         </p>
+        {rawTranscript !== null ? (
+          <p
+            className="ae-help"
+            style={{ marginTop: 4, color: '#8C8C8C', fontSize: 12 }}
+          >
+            {rawTranscript ? `Heard: "${rawTranscript}"` : 'Heard: (silence)'}
+          </p>
+        ) : null}
 
         {/* WHEN SECTION */}
         <section className="ae-sec" aria-label="When">
@@ -540,23 +780,26 @@ export function AddSheet() {
                     calmPlaying ? ' playing gentle-play' : ''
                   }`}
                   aria-label="Play 1st nudge calm preview"
-                  onClick={() =>
-                    void speakClip({
-                      clipId: calmClipId,
-                      text: calmScript,
-                      toneMode: 'calm',
-                    })
-                  }
+                  disabled={loadingPreview.calm}
+                  onClick={() => void handlePlayPreview('calm')}
                 >
                   <span className="eq" aria-hidden="true">
                     <i />
                     <i />
                     <i />
                   </span>
-                  <span>{calmLoading ? 'Loading' : calmPlaying ? 'Playing' : 'Play'}</span>
+                  <span>
+                    {loadingPreview.calm
+                      ? 'Writing…'
+                      : calmLoading
+                        ? 'Loading'
+                        : calmPlaying
+                          ? 'Playing'
+                          : 'Play'}
+                  </span>
                 </button>
               </div>
-              <p className="ae-pl calm">{calmVariant.ui}</p>
+              <p className="ae-pl calm">{calmDisplayText}</p>
             </div>
 
             <div className={`ae-ph${isGentlePreview ? '' : ' hot'}`}>
@@ -573,23 +816,26 @@ export function AddSheet() {
                     roastPlaying ? ' playing' : ''
                   }${isGentlePreview ? ' gentle-play' : ''}`}
                   aria-label="Play 3rd snooze roast preview"
-                  onClick={() =>
-                    void speakClip({
-                      clipId: roastClipId,
-                      text: roastScript,
-                      toneMode: isGentlePreview ? 'gentle' : 'roast',
-                    })
-                  }
+                  disabled={loadingPreview.roast}
+                  onClick={() => void handlePlayPreview('roast')}
                 >
                   <span className="eq" aria-hidden="true">
                     <i />
                     <i />
                     <i />
                   </span>
-                  <span>{roastLoading ? 'Loading' : roastPlaying ? 'Playing' : 'Play'}</span>
+                  <span>
+                    {loadingPreview.roast
+                      ? 'Writing…'
+                      : roastLoading
+                        ? 'Loading'
+                        : roastPlaying
+                          ? 'Playing'
+                          : 'Play'}
+                  </span>
                 </button>
               </div>
-              <p className="ae-pl">{roastVariant.ui}</p>
+              <p className="ae-pl">{roastDisplayText}</p>
               <span className="ae-tag-pill">{roastScript}</span>
             </div>
           </div>

@@ -18,13 +18,57 @@ import { useRoastStore } from './core/store';
 const DEVICE_WIDTH = 422;
 const DEVICE_HEIGHT = 868;
 const DESKTOP_BREAKPOINT = 960;
+const HARNESS_STORAGE_KEY = 'minder.harnessOpen';
 
-function computeDesktopScale(): number {
+function isCleanCaptureMode(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  return new URLSearchParams(window.location.search).get('clean') === '1';
+}
+
+function readInitialHarnessOpen(cleanMode: boolean): boolean {
+  if (cleanMode) {
+    return false;
+  }
+  if (typeof window === 'undefined') {
+    return true;
+  }
+  try {
+    const stored = window.localStorage.getItem(HARNESS_STORAGE_KEY);
+    if (stored === 'false') {
+      return false;
+    }
+    if (stored === 'true') {
+      return true;
+    }
+  } catch {
+    // Ignore storage read errors in restricted environments.
+  }
+  return true;
+}
+
+function isEditableElement(el: Element | null): boolean {
+  if (!(el instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = el.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    el.isContentEditable
+  );
+}
+
+function computeDesktopScale(harnessOpen: boolean): number {
   if (typeof window === 'undefined' || window.innerWidth < DESKTOP_BREAKPOINT) {
     return 1;
   }
-  const availW = Math.min(DEVICE_WIDTH, window.innerWidth - 440);
-  const availH = window.innerHeight - 48;
+  const availW = harnessOpen
+    ? Math.min(DEVICE_WIDTH, window.innerWidth - 440)
+    : Math.min(DEVICE_WIDTH, window.innerWidth - 64);
+  const availH = window.innerHeight - (harnessOpen ? 48 : 64);
   return Math.max(0.55, Math.min(1, availW / DEVICE_WIDTH, availH / DEVICE_HEIGHT));
 }
 
@@ -35,7 +79,13 @@ export function App() {
   const bootstrapApp = useRoastStore((s) => s.bootstrapApp);
 
   const todayScrollRef = useRef<HTMLDivElement | null>(null);
-  const [desktopScale, setDesktopScale] = useState<number>(() => computeDesktopScale());
+  const [cleanMode] = useState<boolean>(() => isCleanCaptureMode());
+  const [harnessOpen, setHarnessOpen] = useState<boolean>(() =>
+    readInitialHarnessOpen(isCleanCaptureMode()),
+  );
+  const [desktopScale, setDesktopScale] = useState<number>(() =>
+    computeDesktopScale(readInitialHarnessOpen(isCleanCaptureMode())),
+  );
   const [isDesktop, setIsDesktop] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth >= DESKTOP_BREAKPOINT,
   );
@@ -51,15 +101,50 @@ export function App() {
     };
   }, [bootstrapApp]);
 
+  // Persist harness toggle state in localStorage (skip overwriting in ?clean=1 capture mode)
+  useEffect(() => {
+    if (cleanMode || typeof window === 'undefined') {
+      return;
+    }
+    try {
+      window.localStorage.setItem(HARNESS_STORAGE_KEY, String(harnessOpen));
+    } catch {
+      // Ignore storage write errors in restricted environments.
+    }
+  }, [cleanMode, harnessOpen]);
+
   // Responsive shell resize tracking
   useEffect(() => {
     const onResize = () => {
       const desktop = window.innerWidth >= DESKTOP_BREAKPOINT;
       setIsDesktop(desktop);
-      setDesktopScale(desktop ? computeDesktopScale() : 1);
+      setDesktopScale(desktop ? computeDesktopScale(harnessOpen) : 1);
     };
+    onResize();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, [harnessOpen]);
+
+  // Shift + H keyboard shortcut toggles Desktop Harness (works even in ?clean=1 mode)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        !e.shiftKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        (e.key !== 'H' && e.key !== 'h')
+      ) {
+        return;
+      }
+      if (isEditableElement(document.activeElement)) {
+        return;
+      }
+      e.preventDefault();
+      setHarnessOpen((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // Auto-dismiss toast after 2.8s while keeping text populated during opacity fade-out
@@ -82,11 +167,38 @@ export function App() {
   }, []);
 
   const isTodayPushed = activeView === 'all' || activeView === 'group';
+  const showDesktopHarness = isDesktop && harnessOpen;
 
   return (
-    <div className="app-root">
+    <div className={`app-root${isDesktop && !harnessOpen ? ' harness-closed' : ''}`}>
+      {isDesktop && !cleanMode ? (
+        <button
+          type="button"
+          className="harness-toggle"
+          aria-pressed={harnessOpen}
+          title="Toggle Desktop Harness (Shift+H)"
+          onClick={() => setHarnessOpen((prev) => !prev)}
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="16" rx="3" />
+            <path d="M14 4v16" />
+          </svg>
+          <span>{harnessOpen ? 'Hide Harness' : 'Show Harness'}</span>
+        </button>
+      ) : null}
+
       <main className="stage">
-        {/* LEFT (Desktop) / FULL-SCREEN STANDALONE PWA (Mobile < 960px) */}
+        {/* LEFT (Desktop) / CENTERED (Harness Hidden) / FULL-SCREEN PWA (Mobile < 960px) */}
         <div className="phone-col">
           <div
             className="fit"
@@ -157,8 +269,8 @@ export function App() {
           </div>
         </div>
 
-        {/* RIGHT (Desktop >= 960px strictly; zero harness DOM on mobile < 960px) */}
-        {isDesktop ? <HarnessPanel /> : null}
+        {/* RIGHT (Desktop >= 960px when open; zero harness DOM on mobile or when hidden) */}
+        {showDesktopHarness ? <HarnessPanel /> : null}
       </main>
     </div>
   );

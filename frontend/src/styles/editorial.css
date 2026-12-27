@@ -195,6 +195,10 @@ button {
   display: none;
 }
 
+.harness-toggle {
+  display: none;
+}
+
 /* ---------- Desktop Stage (>= 960px) ---------- */
 @media (min-width: 960px) {
   html,
@@ -207,6 +211,42 @@ button {
     padding: 24px;
   }
 
+  .app-root.harness-closed {
+    min-height: 100dvh;
+    padding: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .harness-toggle {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    z-index: 40;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 16px;
+    border: 1px solid var(--line);
+    background: rgba(18, 18, 21, 0.88);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    color: #A0A0A0;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+
+  .harness-toggle:hover {
+    border-color: #4A4A52;
+    color: var(--fg);
+    background: var(--panel2);
+  }
+
   .stage {
     max-width: 1120px;
     min-height: auto;
@@ -217,6 +257,15 @@ button {
     justify-content: center;
   }
 
+  .app-root.harness-closed .stage {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    gap: 0;
+    align-items: center;
+    justify-content: center;
+  }
+
   .phone-col {
     width: auto;
     min-height: auto;
@@ -224,6 +273,11 @@ button {
     min-width: 0;
     position: sticky;
     top: 24px;
+  }
+
+  .app-root.harness-closed .phone-col {
+    position: static;
+    top: auto;
   }
 
   .fit {
@@ -2199,24 +2253,24 @@ button {
   overflow: hidden;
 }
 
-/* 6-state spring heights */
+/* 6-state spring heights (all states keep divider + title/category/due row visible) */
 .card.k-ask {
   height: 210px;
 }
 .card.k-why {
-  height: 258px;
+  height: 300px;
 }
 .card.k-later {
-  height: 180px;
+  height: 210px;
 }
 .card.k-much {
-  height: 240px;
+  height: 274px;
 }
 .card.k-busy {
-  height: 180px;
+  height: 210px;
 }
 .card.k-gentle {
-  height: 206px;
+  height: 240px;
 }
 
 .ehd {

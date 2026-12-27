@@ -62,6 +62,11 @@ export function detectBestAudioMimeType(): { mimeType: string; ext: string } {
   return { mimeType: 'audio/webm', ext: 'webm' };
 }
 
+function stripMimeParameters(mimeType: string): string {
+  const base = mimeType.split(';', 1)[0].trim().toLowerCase();
+  return base || 'audio/webm';
+}
+
 function extensionForMime(mimeType: string, fallbackExt: string): string {
   const lower = mimeType.toLowerCase();
   if (lower.includes('mp4') || lower.includes('m4a')) {
@@ -83,6 +88,7 @@ export class BrowserVoiceRecorder {
   private mediaRecorder: MediaRecorder | null = null;
   private mediaStream: MediaStream | null = null;
   private chunks: Blob[] = [];
+  private sessionId = 0;
   private startedAt = 0;
   private autoStopTimer: number | null = null;
   private tickTimer: number | null = null;
@@ -143,9 +149,21 @@ export class BrowserVoiceRecorder {
       throw err;
     }
 
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-      this.cancel();
+    // Invalidate any in-flight capture and release prior MediaRecorder/MediaStream tracks
+    // synchronously so previous audio chunks or async stop events can never bleed into this take.
+    this.sessionId += 1;
+    const activeSession = this.sessionId;
+    const staleRecorder = this.mediaRecorder;
+    if (staleRecorder && staleRecorder.state !== 'inactive') {
+      try {
+        staleRecorder.stop();
+      } catch {
+        // Ignore stop error on stale recorder.
+      }
     }
+    this.rejectCompletion?.(new Error('Recording replaced by a new take.'));
+    this.resetPromiseHandles();
+    this.cleanupResources();
 
     const maxDurationMs = Math.max(
       1_000,
@@ -170,6 +188,9 @@ export class BrowserVoiceRecorder {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
+      if (activeSession !== this.sessionId) {
+        throw new Error('Recording cancelled.');
+      }
       const message =
         err instanceof Error
           ? err.message
@@ -183,6 +204,18 @@ export class BrowserVoiceRecorder {
         error: message,
       });
       throw new Error(message);
+    }
+
+    // If cancelled or superseded while waiting for mic permission, release tracks immediately.
+    if (activeSession !== this.sessionId) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track teardown errors.
+        }
+      }
+      throw new Error('Recording cancelled.');
     }
 
     this.mediaStream = stream;
@@ -212,12 +245,18 @@ export class BrowserVoiceRecorder {
     this.completionPromise.catch(() => {});
 
     recorder.addEventListener('dataavailable', (event: BlobEvent) => {
+      if (activeSession !== this.sessionId) {
+        return;
+      }
       if (event.data && event.data.size > 0) {
         this.chunks.push(event.data);
       }
     });
 
     recorder.addEventListener('error', () => {
+      if (activeSession !== this.sessionId) {
+        return;
+      }
       const error = new Error('Microphone recording failed.');
       this.cleanupResources();
       this.emit({
@@ -233,12 +272,16 @@ export class BrowserVoiceRecorder {
     });
 
     recorder.addEventListener('stop', () => {
+      if (activeSession !== this.sessionId) {
+        return;
+      }
       const durationMs = Math.min(this.activeMaxDurationMs, Date.now() - this.startedAt);
       const wasAutoStopped = this.autoStoppedFlag;
       const wasCancelled = this.cancelledFlag;
-      const actualMime = recorder.mimeType || this.selectedFormat.mimeType || 'audio/webm';
-      const ext = extensionForMime(actualMime, this.selectedFormat.ext);
-      const blob = new Blob(this.chunks, { type: actualMime });
+      const rawMime = recorder.mimeType || this.selectedFormat.mimeType || 'audio/webm';
+      const cleanMime = stripMimeParameters(rawMime);
+      const ext = extensionForMime(cleanMime, this.selectedFormat.ext);
+      const blob = new Blob(this.chunks, { type: cleanMime });
       const autoStopCb = this.onAutoStopCallback;
 
       this.cleanupResources();
@@ -247,7 +290,7 @@ export class BrowserVoiceRecorder {
         elapsedMs: 0,
         remainingMs: this.activeMaxDurationMs,
         maxDurationMs: this.activeMaxDurationMs,
-        mimeType: actualMime,
+        mimeType: cleanMime,
         error: null,
       });
 
@@ -259,7 +302,7 @@ export class BrowserVoiceRecorder {
 
       const result: RecordedAudioResult = {
         blob,
-        mimeType: actualMime,
+        mimeType: cleanMime,
         filename: `recording.${ext}`,
         durationMs,
         autoStopped: wasAutoStopped,
@@ -335,24 +378,27 @@ export class BrowserVoiceRecorder {
    * Abort recording and release the microphone without returning audio.
    */
   cancel(): void {
+    this.sessionId += 1;
     this.cancelledFlag = true;
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+    const staleRecorder = this.mediaRecorder;
+    if (staleRecorder && staleRecorder.state !== 'inactive') {
       try {
-        this.mediaRecorder.stop();
+        staleRecorder.stop();
       } catch {
-        this.cleanupResources();
+        // Ignore stop errors during cancel.
       }
-    } else {
-      this.cleanupResources();
-      this.emit({
-        status: 'idle',
-        elapsedMs: 0,
-        remainingMs: this.activeMaxDurationMs,
-        maxDurationMs: this.activeMaxDurationMs,
-        mimeType: null,
-        error: null,
-      });
     }
+    this.cleanupResources();
+    this.rejectCompletion?.(new Error('Recording cancelled.'));
+    this.resetPromiseHandles();
+    this.emit({
+      status: 'idle',
+      elapsedMs: 0,
+      remainingMs: this.activeMaxDurationMs,
+      maxDurationMs: this.activeMaxDurationMs,
+      mimeType: null,
+      error: null,
+    });
   }
 
   private cleanupResources(): void {

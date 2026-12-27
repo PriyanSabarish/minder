@@ -41,7 +41,7 @@ export function VoiceSettingsDeck() {
   const activeStream = voiceSettings.streamingPreferred && streamingAllowed;
 
   const prosodyModified =
-    Math.abs(voiceSettings.pace - DEFAULT_VOICE_SETTINGS.pace) > 0.001 ||
+    Math.abs(voiceSettings.pace - activePack.defaultPace) > 0.001 ||
     Math.abs(voiceSettings.pitch - DEFAULT_VOICE_SETTINGS.pitch) > 0.001 ||
     Math.abs(voiceSettings.loudness - DEFAULT_VOICE_SETTINGS.loudness) > 0.001;
 
@@ -178,7 +178,7 @@ export function VoiceSettingsDeck() {
             id="harnessPace"
             min="0.50"
             max="2.00"
-            step="0.05"
+            step="0.02"
             value={voiceSettings.pace}
             onChange={(e) =>
               updateVoiceSettings({ pace: Number.parseFloat(e.target.value) })
@@ -236,13 +236,13 @@ export function VoiceSettingsDeck() {
             className="text-link-btn"
             onClick={() =>
               updateVoiceSettings({
-                pace: DEFAULT_VOICE_SETTINGS.pace,
+                pace: activePack.defaultPace,
                 pitch: DEFAULT_VOICE_SETTINGS.pitch,
                 loudness: DEFAULT_VOICE_SETTINGS.loudness,
               })
             }
           >
-            Reset pace / pitch / loudness to default (1.00&times; / 0.00 / 1.00)
+            Reset pace / pitch / loudness to pack default ({activePack.defaultPace.toFixed(2)}&times; / 0.00 / 1.00)
           </button>
         </div>
       ) : null}

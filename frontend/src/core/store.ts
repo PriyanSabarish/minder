@@ -694,6 +694,7 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
         ...state.voiceSettings,
         packId,
         speaker: pack.primarySpeaker,
+        pace: pack.defaultPace,
       };
       persistVoiceSettings(next);
       return { voiceSettings: next };

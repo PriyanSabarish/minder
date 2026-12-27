@@ -33,6 +33,7 @@ export interface VoicePackDefinition {
   primarySpeaker: BulbulProSpeaker;
   gentleSpeaker: BulbulProSpeaker;
   whisperSpeaker: BulbulProSpeaker;
+  defaultPace: number;
   greeting: (lateNight: boolean) => ScriptVariant;
   calmPreview: (title: string, timeLabel?: string | null) => ScriptVariant;
   sarcasticNudge: (title: string) => ScriptVariant;
@@ -47,65 +48,70 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     languageCode: 'en-IN',
     languageTag: 'en-IN',
     description:
-      'Sharp recovery delivery with <confused>, <angry>, [SIGH], and [LAUGH]; pivots cleanly to calm warmth.',
+      'Dry flatmate, fed-up app, and absurd-logic banter with <confused>, <angry>, [SIGH], and [LAUGH]; zero jokes in Gentle mode.',
     primarySpeaker: 'dev_en_recovery',
     gentleSpeaker: 'simran_en_therapist',
     whisperSpeaker: 'neha_en_latenight',
+    defaultPace: 1.0,
     greeting: (lateNight) =>
       lateNight
         ? {
             ui: '11:47 pm. Still up.',
-            tts: '<whisper>Eleven forty-seven pm, still awake, and your list is still waiting.',
+            tts: '<whisper>Eleven forty-seven pm... still scrolling, and your list is still waiting on you.',
           }
         : {
-            ui: 'Three snoozes already. Bold.',
-            tts: '<confused>Three snoozes already? [SIGH] Bold strategy for today.',
+            ui: 'Three snoozes already. Overtime.',
+            tts: '<confused>Three snoozes already... [LAUGH] Even my snooze button is asking for overtime.',
           },
     calmPreview: (title, timeLabel) => {
-      const line = timeLabel ? `${title} is due at ${timeLabel}.` : `${title} is on your list.`;
+      const line = timeLabel
+        ? `${title} is up at ${timeLabel}. Quick nudge, zero drama.`
+        : `${title} is on the board. Quick nudge, zero drama.`;
       return { ui: line, tts: line };
     },
     sarcasticNudge: (title) => ({
-      ui: `${title} again. Bold of you to treat deadlines as suggestions.`,
-      tts: `<confused>${title} again? [SIGH] Bold of you to treat deadlines as suggestions.`,
+      ui: `${title} snoozed twice. Your loyalty to ignoring it is almost impressive.`,
+      tts: `<confused>${title} snoozed twice... [LAUGH] Honestly, your loyalty to ignoring it is kind of impressive.`,
     }),
     roastPreview: (title, level) => {
       if (level === 'gentle') {
-        const line = `${title} is still waiting whenever you are ready.`;
-        return { ui: line, tts: line };
+        return {
+          ui: `Leave ${title} for now. Rest up, it can wait till you are ready.`,
+          tts: `Hey, leave ${title} for now. Rest up, it can wait till tomorrow.`,
+        };
       }
       if (level === 'brutal') {
         return {
-          ui: `${title} again. Just admit you are not doing it.`,
-          tts: `<angry>${title}... three snoozes! [SIGH]</angry> Just admit you are not doing it.`,
+          ui: `${title}, three snoozes! Even my snooze button applied for overtime.`,
+          tts: `<angry>Three snoozes on ${title}! [SIGH]</angry> Even my snooze button just applied for overtime pay.`,
         };
       }
       return {
-        ui: `${title}, three snoozes. Bold strategy.`,
-        tts: `<confused>${title}, three snoozes. [LAUGH] Bold strategy, let's see how that works out.`,
+        ui: `${title}, three snoozes. One more delay and it starts charging rent.`,
+        tts: `<confused>Three snoozes on ${title}... [SIGH] One more delay and this reminder starts charging you rent.`,
       };
     },
     carouselReply: (state) => {
       switch (state) {
         case 'later':
           return {
-            ui: 'Later. Your most reliable word. One hour, then I am back.',
-            tts: "<confused>Later... [LAUGH] your most reliable word. Fine, one hour, then I'm back.",
+            ui: 'Later. You already used that one. One hour, then I am back.',
+            tts: "<confused>Later... [LAUGH] you already used that excuse twice. Fine, one hour, then I'm back.",
           };
         case 'much':
           return {
-            ui: 'Fair. It looks bigger from far away. Shrink it.',
-            tts: "[SIGH] That's fair. It looks bigger from far away. Let's shrink it to one tiny step.",
+            ui: 'Fair. Looks huge from far away. Let us shrink it.',
+            tts: "[SIGH] Fair enough. It looks huge from far away. Let's shrink it to one sixty-second step.",
           };
         case 'busy':
           return {
-            ui: 'Fine. No roast. When are you free?',
-            tts: 'Got it. No roast. When are you actually free?',
+            ui: 'Fair, no roast. Drop a time when the chaos clears.',
+            tts: 'Got it, no roast. Tell me when the chaos actually clears.',
           };
         case 'gentle':
           return {
-            ui: "That's okay. It can wait.",
-            tts: "That's okay. Truly, it can wait. Nothing here matters more than tonight.",
+            ui: "That's okay. Rest tonight—it can wait.",
+            tts: "Hey, that's okay. Rest tonight, nothing on this list matters more than you.",
           };
       }
     },
@@ -117,78 +123,89 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     languageCode: 'hi-IN',
     languageTag: 'hi-IN',
     description:
-      'Native Devanagari + English code-mix per Bulbul v4 Pro script rules (toggle Romanized to A/B test).',
+      'Casual hostel-friend Hinglish (flatmate, fed-up app, absurd logic) in Devanagari + English (toggle Romanized to A/B test).',
     primarySpeaker: 'ritu_hi_social_lively',
     gentleSpeaker: 'ratan_hi_latenight_warm',
     whisperSpeaker: 'simran_hi_latenight',
+    defaultPace: 1.0,
     greeting: (lateNight) =>
       lateNight
         ? {
             ui: '11:47 pm. Abhi tak jaage ho.',
-            tts: '<whisper>रात के ग्यारह सैंतालीस हो गए, अभी तक जागे हो और list बाकी है।',
-            roman: '<whisper>Raat ke gyarah saintalis ho gaye, abhi tak jaage ho aur list baaki hai.',
+            tts: '<whisper>रात के ग्यारह सैंतालीस हो गए... अभी तक जागे हो और list अब भी wait कर रही है।',
+            roman:
+              '<whisper>Raat ke gyarah saintalis ho gaye... abhi tak jaage ho aur list ab bhi wait kar rahi hai.',
           }
         : {
-            ui: 'Teen snooze ho gaye. Waah.',
-            tts: '<confused>तीन snooze हो गए! [LAUGH] वाह, क्या discipline है आज।',
-            roman: '<confused>Teen snooze ho gaye! [LAUGH] Waah, kya discipline hai aaj.',
+            ui: 'Teen snooze ho gaye. Battery down ho rahi hai.',
+            tts: '<confused>तीन snooze हो गए... [LAUGH] भाई, तुम्हारे excuses से पहले मेरी battery खत्म हो जाएगी।',
+            roman:
+              '<confused>Teen snooze ho gaye... [LAUGH] Bhai, tumhare excuses se pehle meri battery khatam ho jayegi.',
           },
     calmPreview: (title, timeLabel) => ({
-      ui: timeLabel ? `${title} ka time ${timeLabel} hai. Kar lena.` : `${title} list mein hai.`,
-      tts: timeLabel ? `${title} का time ${timeLabel} है। कर लेना।` : `${title} list में है।`,
-      roman: timeLabel ? `${title} ka time ${timeLabel} hai. Kar lena.` : `${title} list mein hai.`,
+      ui: timeLabel
+        ? `${title} ${timeLabel} pe hai. Bas nipta do, koi drama nahi.`
+        : `${title} list pe hai. Bas nipta do, koi drama nahi.`,
+      tts: timeLabel
+        ? `${title} ${timeLabel} पे है। बस निपटा दो, कोई drama नहीं।`
+        : `${title} list पे है। बस निपटा दो, कोई drama नहीं।`,
+      roman: timeLabel
+        ? `${title} ${timeLabel} pe hai. Bas nipta do, koi drama nahi.`
+        : `${title} list pe hai. Bas nipta do, koi drama nahi.`,
     }),
     sarcasticNudge: (title) => ({
-      ui: `${title} phir snooze? Waah, kya discipline hai.`,
-      tts: `<confused>${title} फिर snooze? [LAUGH] वाह, क्या discipline है!`,
-      roman: `<confused>${title} phir snooze? [LAUGH] Waah, kya discipline hai!`,
+      ui: `${title} phir snooze? Bhai, itni loyalty toh dosti mein bhi nahi dikhai.`,
+      tts: `<confused>${title} फिर snooze? [LAUGH] भाई, इतनी loyalty तो दोस्ती में भी नहीं दिखाई।`,
+      roman: `<confused>${title} phir snooze? [LAUGH] Bhai, itni loyalty toh dosti mein bhi nahi dikhai.`,
     }),
     roastPreview: (title, level) => {
       if (level === 'gentle') {
         return {
-          ui: `${title} abhi bhi wait kar raha hai.`,
-          tts: `${title} अभी भी wait कर रहा है, जब ready हो कर लेना।`,
-          roman: `${title} abhi bhi wait kar raha hai, jab ready ho kar lena.`,
+          ui: `Aaj ${title} rehne do. Aaram karo, kal dekh lenge.`,
+          tts: `अरे, आज ${title} रहने दो। आराम करो, कल देख लेंगे।`,
+          roman: `Arey, aaj ${title} rehne do. Aaram karo, kal dekh lenge.`,
         };
       }
       if (level === 'brutal') {
         return {
-          ui: `${title} teen baar snooze! Seedha bol do nahi karna.`,
-          tts: `<angry>${title}... तीन बार snooze! [SIGH]</angry> सीधा बोल दो नहीं करना है।`,
-          roman: `<angry>${title}... teen baar snooze! [SIGH]</angry> Seedha bol do nahi karna hai.`,
+          ui: `${title} pe teen snooze! Mera snooze button bhi overtime maang raha hai.`,
+          tts: `<angry>${title} पे तीन snooze! [SIGH]</angry> मेरा snooze button भी अब overtime माँग रहा है, बस अब निपटा दो।`,
+          roman: `<angry>${title} pe teen snooze! [SIGH]</angry> Mera snooze button bhi ab overtime maang raha hai, bas ab nipta do.`,
         };
       }
       return {
-        ui: `${title}, teen snooze. Hero ban rahe ho kya?`,
-        tts: `<confused>${title}, तीन snooze! [LAUGH] Hero बन रहे हो क्या?`,
-        roman: `<confused>${title}, teen snooze! [LAUGH] Hero ban rahe ho kya?`,
+        ui: `${title}, teen snooze. Ek din aur ruke toh ye rent maangega.`,
+        tts: `<confused>${title} पे तीन snooze... [LAUGH] एक दिन और रुके तो ये reminder तुमसे rent माँगेगा।`,
+        roman: `<confused>${title} pe teen snooze... [LAUGH] Ek din aur ruke toh ye reminder tumse rent maangega.`,
       };
     },
     carouselReply: (state) => {
       switch (state) {
         case 'later':
           return {
-            ui: 'Baad mein. Kal bhi yahi bola tha. Ek ghante mein milte hain.',
-            tts: '<confused>बाद में... [LAUGH] कल भी यही बोला था। ठीक है, एक घंटे में मिलते हैं।',
-            roman: '<confused>Baad mein... [LAUGH] Kal bhi yahi bola tha. Theek hai, ek ghante mein milte hain.',
+            ui: 'Baad mein. Kal bhi yahi bola tha. Ek ghante mein phir milte hain.',
+            tts: '<confused>बाद में... [LAUGH] कल भी यही बोला था। ठीक है, एक घंटे में फिर मिलते हैं।',
+            roman:
+              '<confused>Baad mein... [LAUGH] Kal bhi yahi bola tha. Theek hai, ek ghante mein phir milte hain.',
           };
         case 'much':
           return {
-            ui: 'Theek hai, bada lag raha hai. Chhota step lete hain.',
-            tts: '[SIGH] ठीक है, बड़ा लग रहा है। चलो एक छोटा सा step लेते हैं।',
-            roman: '[SIGH] Theek hai, bada lag raha hai. Chalo ek chhota sa step lete hain.',
+            ui: 'Fair hai, bada lag raha hai. Chalo ek chhota step lete hain.',
+            tts: '[SIGH] Fair है, दूर से बड़ा लग रहा है। चलो बस एक साठ second का step लेते हैं।',
+            roman:
+              '[SIGH] Fair hai, door se bada lag raha hai. Chalo bas ek saath second ka step lete hain.',
           };
         case 'busy':
           return {
-            ui: 'Samajh gaya, no roast. Kab free ho?',
+            ui: 'Samajh gaya, no roast. Kab free ho batao?',
             tts: 'समझ गया, no roast। कब free हो बताओ?',
             roman: 'Samajh gaya, no roast. Kab free ho batao?',
           };
         case 'gentle':
           return {
-            ui: 'Koi baat nahi. Aaj rehne do, kal dekh lenge.',
-            tts: 'कोई बात नहीं। आज रहने दो, आराम करो। कल देख लेंगे।',
-            roman: 'Koi baat nahi. Aaj rehne do, aaram karo. Kal dekh lenge.',
+            ui: 'Koi baat nahi. Aaj aaram karo, kal dekh lenge.',
+            tts: 'कोई बात नहीं। आज आराम करो, कल देख लेंगे।',
+            roman: 'Koi baat nahi. Aaj aaram karo, kal dekh lenge.',
           };
       }
     },
@@ -200,78 +217,90 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     languageCode: 'ta-IN',
     languageTag: 'ta-IN',
     description:
-      'Tamil-English code-switch written in Tamil script + English nouns per Bulbul v4 Pro docs.',
+      'Relaxed Chennai Pechu Tamil + English nouns (1.06× default pace; toggle Romanized to A/B test).',
     primarySpeaker: 'aravind_ta_suspense',
     gentleSpeaker: 'gokul_ta_narration',
     whisperSpeaker: 'gokul_ta_narration',
+    defaultPace: 1.06,
     greeting: (lateNight) =>
       lateNight
         ? {
             ui: '11:47 pm. Innum thoongalaya?',
-            tts: '<whisper>ராத்திரி பதினொன்னு நாப்பத்தேழு ஆச்சு, இன்னும் தூங்கலையா?',
-            roman: '<whisper>Raathiri padhinonnu naappathezh aachu, innum thoongalaya?',
+            tts: '<whisper>ராத்திரி பதினொன்னு நாப்பத்தேழு ஆச்சு... இன்னும் scroll பண்ணிட்டே இருக்கியா, list wait பண்ணுது.',
+            roman:
+              '<whisper>Raathiri padhinonnu naappathezh aachu... innum scroll pannitte irukkiya, list wait pannudhu.',
           }
         : {
-            ui: 'Moonu snooze. Semma dedication.',
-            tts: '<confused>மூணு snooze ஆயிடுச்சு! [LAUGH] செம்ம dedication டா.',
-            roman: '<confused>Moonu snooze aayiduchu! [LAUGH] Semma dedication da.',
+            ui: 'Moonu snooze aachu. En battery vera down aagudhu.',
+            tts: '<confused>மூணு snooze ஆச்சு... [LAUGH] உன்ன remind பண்ணி என் battery வேற already down ஆகுது பாரு.',
+            roman:
+              '<confused>Moonu snooze aachu... [LAUGH] Unna remind panni en battery vera already down aagudhu paaru.',
           },
     calmPreview: (title, timeLabel) => ({
-      ui: timeLabel ? `${title}, ${timeLabel}-ku mudichidu.` : `${title} list-la irukku.`,
-      tts: timeLabel ? `${title}, ${timeLabel}-க்கு முடிச்சிடு.` : `${title} list-ல இருக்கு.`,
-      roman: timeLabel ? `${title}, ${timeLabel}-ku mudichidu.` : `${title} list-la irukku.`,
+      ui: timeLabel
+        ? `${title} ${timeLabel} ku irukku. Marakkaama ippo mudichittu vaa.`
+        : `${title} list la irukku. Marakkaama mudichittu vaa.`,
+      tts: timeLabel
+        ? `${title} ${timeLabel} கு இருக்கு. மறக்காம இப்போ முடிச்சுட்டு வா.`
+        : `${title} list ல இருக்கு. மறக்காம முடிச்சுட்டு வா.`,
+      roman: timeLabel
+        ? `${title} ${timeLabel} ku irukku. Marakkaama ippo mudichittu vaa.`
+        : `${title} list la irukku. Marakkaama mudichittu vaa.`,
     }),
     sarcasticNudge: (title) => ({
-      ui: `${title} marupadiyum snooze-aa? Semma dedication.`,
-      tts: `<confused>${title} மறுபடியும் snooze-ஆ? [LAUGH] செம்ம dedication!`,
-      roman: `<confused>${title} marupadiyum snooze-aa? [LAUGH] Semma dedication!`,
+      ui: `${title} marubadi snooze aa? Apparam network illa nu pazhaya uruttu podaadha.`,
+      tts: `<confused>${title} மறுபடி snooze ஆ? [LAUGH] அப்புறம் network இல்ல ன்னு அதே பழைய உருட்டு போடாத.`,
+      roman: `<confused>${title} marubadi snooze aa? [LAUGH] Apparam network illa nu adhe pazhaya uruttu podaadha.`,
     }),
     roastPreview: (title, level) => {
       if (level === 'gentle') {
         return {
-          ui: `${title} wait pannudhu, free aagumbodhu paaru.`,
-          tts: `${title} wait பண்ணுது, free ஆகும்போது பாரு.`,
-          roman: `${title} wait pannudhu, free aagumbodhu paaru.`,
+          ui: `Innaiku ${title} vidu. Chill panni rest edu, naalaiku paathukalam.`,
+          tts: `இன்னைக்கு ${title} விடு. Chill பண்ணி rest எடு, நாளைக்கு பாத்துக்கலாம்.`,
+          roman: `Innaiku ${title} vidu. Chill panni rest edu, naalaiku paathukalam.`,
         };
       }
       if (level === 'brutal') {
         return {
-          ui: `${title} moonu vaati snooze! Panna maaten nu sollidu.`,
-          tts: `<angry>${title}... மூணு வாட்டி snooze! [SIGH]</angry> பண்ண மாட்டேன்னு சொல்லிடு.`,
-          roman: `<angry>${title}... moonu vaati snooze! [SIGH]</angry> Panna maaten nu sollidu.`,
+          ui: `${title}... moonu vaati snooze aachu! En snooze button kooda overtime kekudhu paaru.`,
+          tts: `<angry>${title}... மூணு வாட்டி snooze ஆச்சு! [SIGH]</angry> என் snooze button கூட overtime கேக்குது பாரு, இப்போ போய் முடி.`,
+          roman: `<angry>${title}... moonu vaati snooze aachu! [SIGH]</angry> En snooze button kooda overtime kekudhu paaru, ippo poi mudi.`,
         };
       }
       return {
-        ui: `${title}, moonu snooze. Thaana mudiyuma?`,
-        tts: `<confused>${title}, மூணு snooze! [LAUGH] தானா முடியுமா?`,
-        roman: `<confused>${title}, moonu snooze! [LAUGH] Thaana mudiyuma?`,
+        ui: `${title}, moonu snooze aachu. Ivlo late aa vachirundhaa rent kudukkanum paaru.`,
+        tts: `<confused>${title}, மூணு snooze ஆச்சு... [LAUGH] இவ்ளோ late ஆ வச்சிருந்தா அதுக்கு rent குடுக்கணும் பாரு.`,
+        roman: `<confused>${title}, moonu snooze aachu... [LAUGH] Ivlo late aa vachirundhaa adhukku rent kudukkanum paaru.`,
       };
     },
     carouselReply: (state) => {
       switch (state) {
         case 'later':
           return {
-            ui: 'Apram paakalam. Nethum idhe dialogue thaan. One hour.',
-            tts: '<confused>அப்புறம் பாக்கலாம்... [LAUGH] நேத்தும் இதே dialogue தான். சரி, ஒரு மணி நேரம்.',
-            roman: '<confused>Apram paakalam... [LAUGH] Nethum idhe dialogue thaan. Seri, oru mani neram.',
+            ui: 'Apram paakalam. Nethum idhe plan thaan. Oru hour kazhichu thirumba varen.',
+            tts: '<confused>அப்புறம் பாக்கலாம்... [LAUGH] நேத்தும் இதே plan தான். சரி, ஒரு hour கழிச்சு திரும்ப வரேன்.',
+            roman:
+              '<confused>Apram paakalam... [LAUGH] Nethum idhe plan thaan. Seri, oru hour kazhichu thirumba varen.',
           };
         case 'much':
           return {
-            ui: 'Seri, perusa theriyudhu. Oru chinna step eduppom.',
-            tts: '[SIGH] சரி, பெருசா தெரியுது. ஒரு சின்ன step மட்டும் எடுப்போம்.',
-            roman: '[SIGH] Seri, perusa theriyudhu. Oru chinna step mattum eduppom.',
+            ui: 'Seri, perusa theriyudhu. Oru chinna step mattum eduppom.',
+            tts: '[SIGH] சரி, தூரத்துல இருந்து பெருசா தெரியுது. ஒரு சின்ன step மட்டும் எடுப்போம்.',
+            roman:
+              '[SIGH] Seri, dhoorathula irundhu perusa theriyudhu. Oru chinna step mattum eduppom.',
           };
         case 'busy':
           return {
-            ui: 'Puriyudhu, roast illa. Eppo free?',
-            tts: 'புரியுது, no roast. எப்போ free-ன்னு சொல்லு?',
-            roman: 'Puriyudhu, no roast. Eppo free-nu sollu?',
+            ui: 'Puriyudhu, roast illa. Eppo free nu sollu.',
+            tts: 'புரியுது, எந்த roast உம் இல்ல. எப்போ free ன்னு சொல்லு?',
+            roman: 'Puriyudhu, endha roast um illa. Eppo free nu sollu?',
           };
         case 'gentle':
           return {
-            ui: 'Parava illa. Innaiku vidu, naalaiku paathukalam.',
-            tts: 'பரவாயில்ல. இன்னைக்கு விடு, கொஞ்சம் rest எடு. நாளைக்கு பாத்துக்கலாம்.',
-            roman: 'Parava illa. Innaiku vidu, konjam rest edu. Naalaiku paathukalam.',
+            ui: 'Parava illa. Innaiku chill panni rest edu, naalaiku paathukalam.',
+            tts: 'பரவாயில்ல. இன்னைக்கு chill பண்ணி rest எடு, நாளைக்கு பாத்துக்கலாம்.',
+            roman:
+              'Parava illa. Innaiku chill panni rest edu, naalaiku paathukalam.',
           };
       }
     },
@@ -282,55 +311,57 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     name: 'Gentle Only',
     languageCode: 'en-IN',
     languageTag: 'en-IN',
-    description: 'Zero roasting. Benchmarks calm, warm companion and therapist voices.',
+    description:
+      'Zero jokes or roasting. Warm, grounded companion and therapist voices.',
     primarySpeaker: 'simran_en_therapist',
     gentleSpeaker: 'aparna_en_companion',
     whisperSpeaker: 'neha_en_latenight',
+    defaultPace: 1.0,
     greeting: (lateNight) =>
       lateNight
         ? {
             ui: '11:47 pm. Take it easy tonight.',
-            tts: '<whisper>Eleven forty-seven pm. Take it easy tonight, everything else can wait.',
+            tts: '<whisper>Eleven forty-seven pm... take it easy tonight, everything on this list can wait.',
           }
         : {
             ui: 'One small thing at a time.',
-            tts: 'Good to see you. Let us take today one small step at a time.',
+            tts: 'Hey, good to see you. Let us take today one calm step at a time.',
           },
     calmPreview: (title, timeLabel) => {
       const line = timeLabel
-        ? `A small nudge: ${title} is around ${timeLabel}.`
-        : `${title} is on your list when ready.`;
+        ? `A calm check-in: ${title} is around ${timeLabel}.`
+        : `${title} is waiting on your list whenever you are ready.`;
       return { ui: line, tts: line };
     },
     sarcasticNudge: (title) => ({
-      ui: `Checking in on ${title}. Still okay to take it slow.`,
-      tts: `Checking in on ${title}. Still totally okay to take it slow.`,
+      ui: `Checking in on ${title}. Zero rush—take it at your own pace.`,
+      tts: `Checking in on ${title}. Zero rush—take it at your own pace.`,
     }),
     roastPreview: (title) => ({
-      ui: `${title} has waited a bit. Want to make it smaller?`,
-      tts: `${title} has been waiting a bit. Want to shrink it to one tiny step?`,
+      ui: `Leave ${title} if tonight feels heavy. Or we can shrink it to one small step.`,
+      tts: `Leave ${title} if tonight feels heavy. Whenever you feel up to it, we can shrink it to one small step.`,
     }),
     carouselReply: (state) => {
       switch (state) {
         case 'later':
           return {
-            ui: "No rush. I'll check back gently in an hour.",
+            ui: "No rush at all. I'll check back gently in an hour.",
             tts: "No rush at all. I'll check back gently in an hour.",
           };
         case 'much':
           return {
-            ui: "Totally fair. Let's make it tiny.",
-            tts: "Totally fair. Let's shrink it down to something tiny.",
+            ui: "Totally fair. Let's shrink it to one calm step.",
+            tts: "Totally fair. Let's shrink it down to one calm step.",
           };
         case 'busy':
           return {
-            ui: 'Got it. Pick a calmer window.',
+            ui: 'Got it. Pick a calmer window that works for you.',
             tts: 'Got it. Pick a calmer window that works for you.',
           };
         case 'gentle':
           return {
             ui: "That's okay. Rest tonight—everything here can wait.",
-            tts: "That's okay. Rest tonight. Everything here can wait.",
+            tts: "That's okay. Rest tonight—nothing on this list matters more than how you feel.",
           };
       }
     },
@@ -347,7 +378,7 @@ export const VOICE_PACK_LIST: readonly VoicePackDefinition[] = [
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   packId: 'deadpan_en',
   speaker: VOICE_PACKS.deadpan_en.primarySpeaker,
-  pace: 1.0,
+  pace: VOICE_PACKS.deadpan_en.defaultPace,
   pitch: 0.0,
   loudness: 1.0,
   nativeScript: true,
@@ -394,7 +425,7 @@ export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
     grey: ' to talk.',
     tone: 'roast',
     lateNight: false,
-    tts: '<angry>Hey, Priyan... [SIGH]</angry> We need to talk.',
+    tts: '<angry>Hey, Priyan... [SIGH]</angry> Your overdue tasks just formed a union and started demanding rent.',
   },
   {
     id: 'back_after_snooze',
@@ -404,7 +435,7 @@ export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
     grey: ' You’re back.',
     tone: 'tease',
     lateNight: false,
-    tts: "<confused>Oh, hi. [LAUGH] Oh... you're back.",
+    tts: '<confused>Oh, hi... [LAUGH] Back already, or did you just come to snooze me again?',
   },
   {
     id: 'several_dodged',
@@ -414,7 +445,7 @@ export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
     grey: ' are judging you.',
     tone: 'roast',
     lateNight: false,
-    tts: '<fear>Evening, Priyan... three things are judging you.',
+    tts: '<angry>Three dodged tasks in one evening! [SIGH]</angry> Honestly, even my snooze button wants a transfer.',
   },
   {
     id: 'late_night_whisper',
@@ -424,7 +455,7 @@ export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
     grey: ' Still up.',
     tone: 'calm',
     lateNight: true,
-    tts: '<whisper>Hey, Priyan... eleven forty seven PM. Still up?',
+    tts: '<whisper>Hey, Priyan... eleven forty-seven pm, still awake, and your list is still waiting.',
   },
   {
     id: 'morning',
@@ -434,7 +465,7 @@ export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
     grey: ' Same list.',
     tone: 'tease',
     lateNight: false,
-    tts: '<happy>Morning, Priyan! Fresh start.</happy> [SIGH] Same list.',
+    tts: '<happy>Morning, Priyan, fresh start!</happy> [SIGH] Exact same list from yesterday, still sitting right here.',
   },
   {
     id: 'nothing_dodged',
@@ -444,7 +475,7 @@ export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
     grey: ' productive.',
     tone: 'calm',
     lateNight: false,
-    tts: '<happy>Evening, Priyan. [LAUGH] Suspiciously productive today.',
+    tts: '<happy>Evening, Priyan... [LAUGH] Nothing dodged today—who are you and what did you do with the real Priyan?',
   },
 ] as const;
 

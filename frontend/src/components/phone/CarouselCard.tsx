@@ -698,44 +698,43 @@ export function CarouselCard({
       </div>
 
       <div className="eslot">
+        <div className="ediv" />
+        <div className="etr">
+          <b>{task.title}</b>
+          <span>
+            {task.group_name}
+            {dueMeta ? ` · ${dueMeta}` : ''}
+          </span>
+        </div>
+
         {cardState === 'ask' ? (
-          <>
-            <div className="ediv" />
-            <div className="etr">
-              <b>{task.title}</b>
-              <span>
-                {task.group_name}
-                {dueMeta ? ` · ${dueMeta}` : ''}
-              </span>
-            </div>
-            <div className="etray bar">
-              <button type="button" className="ecell" onClick={handleMarkDone}>
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="#F2F2F2"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  style={{ marginRight: 7 }}
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M8 12.5l3 3 5-6" />
-                </svg>
-                Done
-              </button>
-              <button
-                type="button"
-                className="ecell"
-                onClick={() => setCarouselState(task.id, 'why')}
+          <div className="etray bar">
+            <button type="button" className="ecell" onClick={handleMarkDone}>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#F2F2F2"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ marginRight: 7 }}
+                aria-hidden="true"
               >
-                Why? &#8250;
-              </button>
-            </div>
-          </>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M8 12.5l3 3 5-6" />
+              </svg>
+              Done
+            </button>
+            <button
+              type="button"
+              className="ecell"
+              onClick={() => setCarouselState(task.id, 'why')}
+            >
+              Why? &#8250;
+            </button>
+          </div>
         ) : null}
 
         {cardState === 'why' ? (

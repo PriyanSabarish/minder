@@ -506,11 +506,14 @@ export interface ParseReminderRequest {
 }
 
 export interface ParseReminderResponse {
+  understood?: boolean;
   title: string;
   due_at: string | null;
   group_name: string;
   important: boolean;
   roast_level: RoastLevelName;
+  first_nudge_minutes?: number | null;
+  nudge_count?: number | null;
   model: typeof CHAT_MODEL;
   latency_ms: number;
 }
