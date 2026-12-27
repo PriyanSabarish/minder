@@ -13,7 +13,7 @@ from app.schemas import (
     ScriptCompareRequest,
     ScriptCompareResponse,
 )
-from app.services.speech import SpeechService
+from app.services.speech import SpeechService, normalize_audio_mime_type
 from app.services.store import SQLiteStore
 
 router = APIRouter(prefix="/api", tags=["speech"])
@@ -51,7 +51,7 @@ async def transcribe_audio(
     return await service.transcribe_audio(
         audio_bytes=audio_bytes,
         filename=file.filename or "recording.webm",
-        content_type=file.content_type,
+        content_type=normalize_audio_mime_type(file.content_type),
         mode=mode,
         language_code=language_code,
         keyterms=explicit_terms,

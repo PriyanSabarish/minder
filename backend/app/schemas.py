@@ -508,6 +508,18 @@ class PrismEvaluateResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class ReceiptBookOtherTask(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    snooze_count: int = Field(..., ge=0, le=99)
+
+
+class ReceiptBookContext(BaseModel):
+    done_today: int = Field(default=0, ge=0)
+    snoozes_today: int = Field(default=0, ge=0)
+    top_excuse: str | None = Field(default=None, max_length=200)
+    highest_snoozed_other_task: ReceiptBookOtherTask | None = None
+
+
 class RoastRequest(BaseModel):
     task: str = Field(..., min_length=1, max_length=300)
     snooze_count: int = Field(default=0, ge=0, le=99)
@@ -520,6 +532,7 @@ class RoastRequest(BaseModel):
     recent_excuses: list[str] = Field(default_factory=list, max_length=10)
     native_script: bool = True
     late_night: bool = False
+    receipt_book: ReceiptBookContext | None = None
 
 
 class RoastResponse(BaseModel):
@@ -549,19 +562,22 @@ class StepResponse(BaseModel):
 
 
 class ParseReminderRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=500)
+    text: str = Field(..., max_length=500)
     reference_iso: str | None = None
     available_groups: list[str] = Field(
-        default_factory=lambda: ["Assignments", "People & admin", "Chores"]
+        default_factory=lambda: ["Assignments", "People & admin", "Chores", "Goals"]
     )
 
 
 class ParseReminderResponse(BaseModel):
+    understood: bool = True
     title: str
     due_at: str | None = None
     group_name: str
     important: bool
     roast_level: RoastLevelName
+    first_nudge_minutes: int | None = Field(default=None, ge=0, le=1440)
+    nudge_count: int | None = Field(default=None, ge=1, le=6)
     model: Literal["sarvam-105b-conversations"] = CHAT_MODEL
     latency_ms: float
 

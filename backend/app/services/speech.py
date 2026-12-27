@@ -29,6 +29,11 @@ MAYURA_OUTPUT_SCRIPTS: tuple[MayuraOutputScript, ...] = (
 )
 
 
+def normalize_audio_mime_type(content_type: str | None) -> str:
+    """Strip codec parameters (e.g. ';codecs=opus') rejected by Saaras v4."""
+    return (content_type or "audio/webm").split(";", 1)[0].strip().lower() or "audio/webm"
+
+
 def merge_keyterms(
     explicit_keyterms: list[str] | None,
     dynamic_keyterms: list[str] | None = None,
@@ -97,13 +102,14 @@ class SpeechService:
             )
 
         final_keyterms = merge_keyterms(keyterms, dynamic_keyterms)
+        clean_mime = normalize_audio_mime_type(content_type)
         client = self._get_client()
 
         kwargs: dict[str, Any] = {
             "file": (
                 filename or "recording.webm",
                 audio_bytes,
-                content_type or "audio/webm",
+                clean_mime,
             ),
             "model": SAARAS_MODEL,
             "mode": mode,

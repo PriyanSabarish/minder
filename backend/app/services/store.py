@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +19,8 @@ from app.schemas import (
     InsightsSummary,
     OutcomeCreate,
     OutcomeRecord,
+    ReceiptBookContext,
+    ReceiptBookOtherTask,
     TaskCreate,
     TaskRecord,
     TaskUpdate,
@@ -25,6 +28,11 @@ from app.schemas import (
 
 _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
 _EXCUSE_BUCKETS: tuple[ExcuseBucket, ...] = ("too_much", "busy", "later", "not_okay")
+_EXCUSE_BUCKET_LABELS: dict[str, str] = {
+    "later": "Later",
+    "busy": "Busy right now",
+    "too_much": "Too much",
+}
 _STATUS_RANK: dict[str, int] = {"open": 0, "paused": 1, "done": 2}
 _UPDATABLE_TASK_COLUMNS: frozenset[str] = frozenset(
     {
@@ -355,6 +363,89 @@ class SQLiteStore:
             terms.append(row["title"])
             terms.append(row["group_name"])
         return terms
+
+    def get_receipt_book(
+        self,
+        *,
+        exclude_task_title: str | None = None,
+        now: datetime | None = None,
+    ) -> ReceiptBookContext:
+        """Read-only cross-task summary used for Director-style roast callbacks."""
+        ref_now = now or utc_now()
+        today_date = ref_now.date()
+        excluded_norm = exclude_task_title.strip().lower() if exclude_task_title else None
+
+        tasks = self.list_tasks(ordered=False)
+
+        done_today = 0
+        open_snooze_sum = 0
+        other_candidates: list[TaskRecord] = []
+
+        for task in tasks:
+            if task.status == "done":
+                done_dt = parse_iso(task.completed_at) or parse_iso(task.updated_at)
+                if done_dt is not None and done_dt.date() == today_date:
+                    done_today += 1
+            elif task.status == "open":
+                open_snooze_sum += task.snooze_count
+                if task.snooze_count >= 2:
+                    if excluded_norm is None or task.title.strip().lower() != excluded_norm:
+                        other_candidates.append(task)
+
+        with self._connect() as conn:
+            event_rows = conn.execute(
+                "SELECT event_type, excuse_bucket, excuse_text, created_at "
+                "FROM outcome_events ORDER BY created_at ASC"
+            ).fetchall()
+
+        snooze_events_today = 0
+        excuse_counts: Counter[str] = Counter()
+        excuse_last_seen: dict[str, int] = {}
+
+        for idx, row in enumerate(event_rows):
+            event_type = row["event_type"]
+            if event_type == "snooze":
+                ev_dt = parse_iso(row["created_at"])
+                if ev_dt is not None and ev_dt.date() == today_date:
+                    snooze_events_today += 1
+
+            bucket = (row["excuse_bucket"] or "").strip()
+            text = (row["excuse_text"] or "").strip()
+            if bucket == "not_okay":
+                continue
+            label: str | None = None
+            if bucket in _EXCUSE_BUCKET_LABELS:
+                label = _EXCUSE_BUCKET_LABELS[bucket]
+            elif text:
+                label = text
+            if label:
+                excuse_counts[label] += 1
+                excuse_last_seen[label] = idx
+
+        top_excuse: str | None = None
+        if excuse_counts:
+            top_excuse = max(
+                excuse_counts.keys(),
+                key=lambda k: (excuse_counts[k], excuse_last_seen[k]),
+            )
+
+        highest_other: ReceiptBookOtherTask | None = None
+        if other_candidates:
+            best = max(
+                other_candidates,
+                key=lambda t: (t.snooze_count, t.updated_at),
+            )
+            highest_other = ReceiptBookOtherTask(
+                title=best.title,
+                snooze_count=best.snooze_count,
+            )
+
+        return ReceiptBookContext(
+            done_today=done_today,
+            snoozes_today=max(open_snooze_sum, snooze_events_today),
+            top_excuse=top_excuse,
+            highest_snoozed_other_task=highest_other,
+        )
 
     # -- Outcome Events & Insights ------------------------------------------
 

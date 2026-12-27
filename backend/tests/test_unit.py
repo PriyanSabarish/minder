@@ -645,7 +645,841 @@ def test_writer_routes_enforce_max_tokens_and_sanitize_tags(tmp_path: Path) -> N
     assert p_data["title"] == "Submit DBMS lab report"
     assert p_data["important"] is True
     assert p_data["roast_level"] == "brutal"
-    assert fake_parse_chat.calls[0]["max_tokens"] == 220
+    assert p_data["first_nudge_minutes"] is None
+    assert p_data["nudge_count"] is None
+    assert fake_parse_chat.calls[0]["max_tokens"] == 260
+
+
+def test_parse_reminder_nudge_fields_clamping_and_omission(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+
+    # 1. Valid first_nudge_minutes & nudge_count preserved along with local offset
+    fake_valid = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "title": "Give air pump to Vasanth",
+                "due_at": "2026-12-26T18:00:00+11:00",
+                "group_name": "People & admin",
+                "important": True,
+                "roast_level": "brutal",
+                "first_nudge_minutes": 60,
+                "nudge_count": 3,
+            }
+        )
+    )
+    app = create_app(settings)
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_valid
+    )
+    client = TestClient(app)
+
+    r_ok = client.post(
+        "/api/parse",
+        json={
+            "text": "Give air pump to Vasanth at 6pm",
+            "reference_iso": "2026-12-26T16:30:00+11:00",
+        },
+    )
+    assert r_ok.status_code == 200
+    d_ok = r_ok.json()
+    assert d_ok["title"] == "Give air pump to Vasanth"
+    assert d_ok["due_at"] == "2026-12-26T18:00:00+11:00"
+    assert d_ok["group_name"] == "People & admin"
+    assert d_ok["important"] is True
+    assert d_ok["roast_level"] == "brutal"
+    assert d_ok["first_nudge_minutes"] == 60
+    assert d_ok["nudge_count"] == 3
+
+    # 2. Out-of-range high/low values clamped cleanly into [0..1440] and [1..6]
+    fake_high = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "title": "Pay electricity bill",
+                "due_at": "2026-12-27T10:00:00+11:00",
+                "group_name": "Assignments",
+                "important": True,
+                "roast_level": "brutal",
+                "first_nudge_minutes": 9999,
+                "nudge_count": 20,
+            }
+        )
+    )
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_high
+    )
+    r_high = client.post("/api/parse", json={"text": "Pay electricity bill tomorrow"})
+    assert r_high.status_code == 200
+    assert r_high.json()["first_nudge_minutes"] == 1440
+    assert r_high.json()["nudge_count"] == 6
+
+    fake_low = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "title": "Fold laundry",
+                "due_at": "2026-12-26T21:00:00+11:00",
+                "group_name": "Chores",
+                "important": False,
+                "roast_level": "gentle",
+                "first_nudge_minutes": -45,
+                "nudge_count": 0,
+            }
+        )
+    )
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_low
+    )
+    r_low = client.post("/api/parse", json={"text": "Fold laundry"})
+    assert r_low.status_code == 200
+    assert r_low.json()["first_nudge_minutes"] == 0
+    assert r_low.json()["nudge_count"] == 1
+
+    # 3. Invalid non-numeric / boolean values & omitted fields resolve to None
+    fake_invalid = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "title": "Call mom",
+                "due_at": None,
+                "group_name": "People & admin",
+                "important": False,
+                "roast_level": "medium",
+                "first_nudge_minutes": "soon",
+                "nudge_count": True,
+            }
+        )
+    )
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_invalid
+    )
+    r_invalid = client.post("/api/parse", json={"text": "Call mom"})
+    assert r_invalid.status_code == 200
+    assert r_invalid.json()["first_nudge_minutes"] is None
+    assert r_invalid.json()["nudge_count"] is None
+
+
+def test_writer_prompt_isolation_prevents_cross_script_leakage(tmp_path: Path) -> None:
+    import re
+
+    devanagari_re = re.compile(r"[\u0900-\u097F]")
+    tamil_re = re.compile(r"[\u0B80-\u0BFF]")
+    settings = make_test_settings(tmp_path)
+
+    def _capture_system_prompt(payload: dict[str, object]) -> str:
+        fake_chat = FakeChatSDKClient(content="<confused>Clean test output.")
+        app = create_app(settings)
+        app.dependency_overrides[get_writer_service] = lambda: WriterService(
+            settings, client=fake_chat
+        )
+        client = TestClient(app)
+        resp = client.post("/api/roast", json=payload)
+        assert resp.status_code == 200
+        messages = fake_chat.calls[0]["messages"]
+        return next(m["content"] for m in messages if m["role"] == "system")
+
+    # deadpan_en: strictly English examples (no Devanagari, no Tamil, no "Bhai")
+    en_prompt = _capture_system_prompt(
+        {
+            "task": "Stats assignment",
+            "snooze_count": 2,
+            "tone_mode": "tease",
+            "roast_level": 1,
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "native_script": True,
+        }
+    )
+    assert not devanagari_re.search(en_prompt)
+    assert not tamil_re.search(en_prompt)
+    assert "Bhai" not in en_prompt
+
+    # hinglish_drama (native_script=True): Devanagari examples, zero Tamil
+    hi_native_prompt = _capture_system_prompt(
+        {
+            "task": "Reply to landlord",
+            "snooze_count": 3,
+            "tone_mode": "roast",
+            "roast_level": 2,
+            "voice_pack": "hinglish_drama",
+            "language_code": "hi-IN",
+            "native_script": True,
+        }
+    )
+    assert devanagari_re.search(hi_native_prompt)
+    assert not tamil_re.search(hi_native_prompt)
+
+    # hinglish_drama (native_script=False): Romanized only, zero Devanagari/Tamil
+    hi_roman_prompt = _capture_system_prompt(
+        {
+            "task": "Reply to landlord",
+            "snooze_count": 3,
+            "tone_mode": "roast",
+            "roast_level": 2,
+            "voice_pack": "hinglish_drama",
+            "language_code": "hi-IN",
+            "native_script": False,
+        }
+    )
+    assert not devanagari_re.search(hi_roman_prompt)
+    assert not tamil_re.search(hi_roman_prompt)
+
+    # tanglish_banter (native_script=True): Tamil examples, zero Devanagari
+    ta_native_prompt = _capture_system_prompt(
+        {
+            "task": "Take bins out",
+            "snooze_count": 2,
+            "tone_mode": "tease",
+            "roast_level": 1,
+            "voice_pack": "tanglish_banter",
+            "language_code": "ta-IN",
+            "native_script": True,
+        }
+    )
+    assert tamil_re.search(ta_native_prompt)
+    assert not devanagari_re.search(ta_native_prompt)
+
+    # tanglish_banter (native_script=False): Romanized only, zero Tamil/Devanagari
+    ta_roman_prompt = _capture_system_prompt(
+        {
+            "task": "Take bins out",
+            "snooze_count": 2,
+            "tone_mode": "tease",
+            "roast_level": 1,
+            "voice_pack": "tanglish_banter",
+            "language_code": "ta-IN",
+            "native_script": False,
+        }
+    )
+    assert not tamil_re.search(ta_roman_prompt)
+    assert not devanagari_re.search(ta_roman_prompt)
+
+
+def test_writer_gentle_mode_omits_snooze_and_strips_residual_tags(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    fake_chat = FakeChatSDKClient(
+        content="<confused>Hey, leave Stats assignment tonight.\n[SIGH] Rest up, it can wait. <happy> [LAUGH]"
+    )
+    app = create_app(settings)
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_chat
+    )
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/roast",
+        json={
+            "task": "Stats assignment",
+            "snooze_count": 3,
+            "tone_mode": "roast",
+            "roast_level": 0,
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "excuse": "Honestly feeling burned out",
+            "recent_excuses": ["Later", "Too much"],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    messages = fake_chat.calls[0]["messages"]
+    system_prompt = next(m["content"] for m in messages if m["role"] == "system")
+    user_prompt = next(m["content"] for m in messages if m["role"] == "user")
+
+    # Gentle mode user prompt omits snooze count and excuses
+    assert "Task: Stats assignment" in user_prompt
+    assert "Language: en-IN" in user_prompt
+    assert "Snooze count" not in user_prompt
+    assert "Latest excuse" not in user_prompt
+    assert "Past excuses" not in user_prompt
+    assert "Later" not in user_prompt
+
+    # Minimal tag-free gentle system prompt contains no Swiggy banter, flavor angles, or Bulbul tags
+    assert "Swiggy" not in system_prompt
+    assert "Creative angle" not in system_prompt
+    assert "Tag syntax reminder" not in system_prompt
+    assert "<angry>" not in system_prompt
+    assert "[SIGH]" not in system_prompt
+
+    # Gentle mode sampling stays calm and deterministic
+    assert fake_chat.calls[0]["temperature"] == 0.35
+    assert fake_chat.calls[0]["top_p"] == 1.0
+
+    # Deterministic stripping removes all residual <...> and [...] tags and newlines
+    assert data["tone_mode"] == "gentle"
+    assert data["lint"]["valid"] is True
+    assert data["lint"]["emotion_tags_found"] == []
+    assert data["lint"]["sound_tags_found"] == []
+    assert "<" not in data["script"] and ">" not in data["script"]
+    assert "[" not in data["script"] and "]" not in data["script"]
+    assert "\n" not in data["script"]
+    assert "Stats assignment" in data["script"]
+
+
+def test_writer_decoupled_flavors_angles_sampling_and_pechu_tamil_guard(tmp_path: Path) -> None:
+    import app.services.writer as writer_mod
+    from app.schemas import RoastRequest
+    from app.services.writer import (
+        BANNED_FORMAL_TAMIL_WORDS,
+        COMEDY_FLAVORS,
+        _FLAVOR_ANGLES,
+    )
+
+    settings = make_test_settings(tmp_path)
+    assert COMEDY_FLAVORS == (
+        "flatmate",
+        "fed_up_app",
+        "absurd_logic",
+        "cold_resignation",
+    )
+    # Full-joke few-shot template dict is completely removed
+    assert not hasattr(writer_mod, "_ROAST_FEW_SHOTS")
+
+    # Each flavor maps to 5 short conceptual sparks (not complete tagged jokes)
+    assert set(_FLAVOR_ANGLES.keys()) == set(COMEDY_FLAVORS)
+    for flav, angles in _FLAVOR_ANGLES.items():
+        assert len(angles) == 5, f"Expected 5 angles for {flav}"
+        for spark in angles:
+            assert "<" not in spark and "[" not in spark
+            assert not spark.endswith(".")
+
+    def _capture_call(
+        req: RoastRequest,
+        flavor: str,
+        angle: str | None = None,
+    ) -> tuple[str, dict[str, Any], WriterService]:
+        fake = FakeChatSDKClient(content="<confused>Clean test line.")
+        svc = WriterService(settings, client=fake)
+        asyncio.run(svc.generate_roast(req, flavor=flavor, angle=angle))  # type: ignore[arg-type]
+        call = fake.calls[0]
+        sys_prompt = next(
+            m["content"] for m in call["messages"] if m["role"] == "system"
+        )
+        return sys_prompt, call, svc
+
+    base_ta_req = RoastRequest(
+        task="Wash left table dishes",
+        snooze_count=3,
+        tone_mode="roast",
+        roast_level=2,
+        voice_pack="tanglish_banter",
+        language_code="ta-IN",
+        native_script=True,
+    )
+
+    flavor_headers = {
+        "flatmate": "FLATMATE ONLY",
+        "fed_up_app": "FED-UP APP ONLY",
+        "absurd_logic": "ABSURD LOGIC ONLY",
+        "cold_resignation": "COLD RESIGNATION ONLY",
+    }
+    forbidden_filmy_tokens = (
+        "filmy",
+        "bollywood",
+        "kollywood",
+        "climax",
+        "interval",
+        "tareekh",
+    )
+    removed_template_fragments = (
+        "FEW-SHOT EXAMPLES:",
+        "playing hard to get",
+        "Net cut ஆனா",
+        "UPI பண்ணிடு",
+        "waste ஆகுது",
+    )
+    required_banned_tamil = (
+        "இடது",
+        "வலது",
+        "மேலே",
+        "கீழே",
+        "உழைப்பு",
+        "முழுக்க",
+        "பொருள்",
+        "வாடகை",
+        "நேரம்",
+        "மீண்டும்",
+        "மற்றும்",
+        "எனது",
+        "அவர்கள்",
+        "கொடுக்கணும்",
+        "கொடுக்கலையா",
+        "மறுபடியும்",
+        "இப்போது",
+        "வேண்டாம்",
+    )
+    for word in required_banned_tamil:
+        assert word in BANNED_FORMAL_TAMIL_WORDS
+
+    # 1. Each of the 4 flavors is isolated, injects ONLY 1 micro-angle, zero full-joke templates,
+    #    sets proper sampling (0.82 for cold_resignation, 0.88 otherwise), and enforces Tanglish rules
+    for active_flavor, active_header in flavor_headers.items():
+        sys_prompt, call, svc = _capture_call(base_ta_req, active_flavor)
+        assert active_header in sys_prompt
+        for other_flavor, other_header in flavor_headers.items():
+            if other_flavor != active_flavor:
+                assert other_header not in sys_prompt
+
+        # Sampling params per flavor
+        expected_temp = 0.82 if active_flavor == "cold_resignation" else 0.88
+        assert call["temperature"] == expected_temp
+        assert call["top_p"] == 0.92
+
+        # Exactly one angle from the active flavor is injected; zero angles from other flavors
+        assert svc.last_flavor == active_flavor
+        assert svc.last_angle in _FLAVOR_ANGLES[active_flavor]
+        assert "Creative angle to riff on naturally" in sys_prompt
+        assert "Tag syntax reminder" in sys_prompt
+        matched_active = [a for a in _FLAVOR_ANGLES[active_flavor] if a in sys_prompt]
+        assert matched_active == [svc.last_angle]
+        for other_flavor, other_angles in _FLAVOR_ANGLES.items():
+            if other_flavor != active_flavor:
+                for other_angle in other_angles:
+                    assert other_angle not in sys_prompt
+
+        # Zero full-joke few-shot anchoring or filmy tokens
+        for fragment in removed_template_fragments:
+            assert fragment not in sys_prompt
+        lower_prompt = sys_prompt.lower()
+        for token in forbidden_filmy_tokens:
+            assert token not in lower_prompt
+
+        # Tanglish Pechu Tamil + direction/loanword + homonym + anti-chill rules
+        assert "LOGIC & POSSESSION RULE" in sys_prompt
+        assert "PHONETIC CASUAL TAMIL" in sys_prompt
+        assert "KEEP ENGLISH DIRECTIONS & LOANWORDS" in sys_prompt
+        assert "WATCH ENGLISH HOMONYMS" in sys_prompt
+        assert "chill பண்ணு" in sys_prompt
+        for banned in BANNED_FORMAL_TAMIL_WORDS:
+            assert banned in sys_prompt
+
+    # 2. Tease mode also uses temperature=0.88, top_p=0.92 and deterministic angle override works
+    chosen_flatmate_angle = _FLAVOR_ANGLES["flatmate"][2]
+    tease_prompt, tease_call, tease_svc = _capture_call(
+        RoastRequest(
+            task="Return air pump to Vasantha",
+            snooze_count=2,
+            tone_mode="tease",
+            roast_level=1,
+            voice_pack="tanglish_banter",
+            language_code="ta-IN",
+            native_script=True,
+        ),
+        "flatmate",
+        angle=chosen_flatmate_angle,
+    )
+    assert tease_call["temperature"] == 0.88
+    assert tease_call["top_p"] == 0.92
+    assert tease_svc.last_angle == chosen_flatmate_angle
+    assert chosen_flatmate_angle in tease_prompt
+
+    # 3. English absurd_logic prompt stays clean English with zero filmy leakage or full-joke templates
+    en_absurd, en_call, en_svc = _capture_call(
+        RoastRequest(
+            task="Wash left table dishes",
+            snooze_count=3,
+            tone_mode="roast",
+            roast_level=2,
+            voice_pack="deadpan_en",
+            language_code="en-IN",
+            native_script=True,
+        ),
+        "absurd_logic",
+    )
+    assert en_call["temperature"] == 0.88
+    assert en_call["top_p"] == 0.92
+    assert en_svc.last_angle in _FLAVOR_ANGLES["absurd_logic"]
+    assert "ABSURD LOGIC ONLY" in en_absurd
+    assert "FLATMATE ONLY" not in en_absurd
+    assert "FED-UP APP ONLY" not in en_absurd
+    assert "FEW-SHOT EXAMPLES:" not in en_absurd
+    for token in forbidden_filmy_tokens:
+        assert token not in en_absurd.lower()
+
+
+def test_writer_director_beat_routing_and_cold_resignation_guard(tmp_path: Path) -> None:
+    from app.schemas import RoastRequest
+    from app.services.writer import _FLAVOR_ANGLES
+
+    settings = make_test_settings(tmp_path)
+
+    # Snooze 2 (tease) -> deterministic flatmate
+    fake_s2 = FakeChatSDKClient(content="<confused>Two snoozes already... [LAUGH] Nice try.")
+    svc_s2 = WriterService(settings, client=fake_s2)
+    asyncio.run(
+        svc_s2.generate_roast(
+            RoastRequest(
+                task="Return air pump to Vasantha",
+                snooze_count=2,
+                tone_mode="tease",
+                roast_level=1,
+                voice_pack="deadpan_en",
+                language_code="en-IN",
+            )
+        )
+    )
+    assert svc_s2.last_flavor == "flatmate"
+    assert svc_s2.last_angle in _FLAVOR_ANGLES["flatmate"]
+    assert fake_s2.calls[0]["temperature"] == 0.88
+    assert fake_s2.calls[0]["top_p"] == 0.92
+
+    # Snooze 3 (roast) -> strictly absurd_logic or fed_up_app
+    seen_s3: set[str] = set()
+    for _ in range(12):
+        fake_s3 = FakeChatSDKClient(content="<angry>Three snoozes! [SIGH]</angry> Wrap it up.")
+        svc_s3 = WriterService(settings, client=fake_s3)
+        asyncio.run(
+            svc_s3.generate_roast(
+                RoastRequest(
+                    task="Wash left table dishes",
+                    snooze_count=3,
+                    tone_mode="roast",
+                    roast_level=2,
+                    voice_pack="deadpan_en",
+                    language_code="en-IN",
+                )
+            )
+        )
+        assert svc_s3.last_flavor in ("absurd_logic", "fed_up_app")
+        seen_s3.add(svc_s3.last_flavor)
+        assert fake_s3.calls[0]["temperature"] == 0.88
+        assert fake_s3.calls[0]["top_p"] == 0.92
+    assert seen_s3.issubset({"absurd_logic", "fed_up_app"})
+
+    # Snooze 4+ (roast) -> deterministic cold_resignation; forbids <angry>, <shout>, [LAUGH]
+    fake_s4 = FakeChatSDKClient(
+        content="<angry>Four snoozes!</angry> <shout>Hey</shout> <sad>Fine... [SIGH]</sad> [LAUGH] I give up."
+    )
+    svc_s4 = WriterService(settings, client=fake_s4)
+    resp_s4 = asyncio.run(
+        svc_s4.generate_roast(
+            RoastRequest(
+                task="Return air pump to Vasantha",
+                snooze_count=4,
+                tone_mode="roast",
+                roast_level=2,
+                voice_pack="deadpan_en",
+                language_code="en-IN",
+            )
+        )
+    )
+    assert svc_s4.last_flavor == "cold_resignation"
+    assert svc_s4.last_angle in _FLAVOR_ANGLES["cold_resignation"]
+    assert fake_s4.calls[0]["temperature"] == 0.82
+    assert fake_s4.calls[0]["top_p"] == 0.92
+
+    s4_sys = next(
+        m["content"] for m in fake_s4.calls[0]["messages"] if m["role"] == "system"
+    )
+    assert "COLD RESIGNATION ONLY" in s4_sys
+    assert "FORBID <angry>, <shout>, and [LAUGH]" in s4_sys
+    assert "<sad>" in s4_sys
+    # Deterministic post-processing strips any leaked loud/laugh tags while preserving <sad>/[SIGH]
+    assert "<angry>" not in resp_s4.script and "</angry>" not in resp_s4.script
+    assert "<shout>" not in resp_s4.script and "</shout>" not in resp_s4.script
+    assert "[LAUGH]" not in resp_s4.script
+    assert "<sad>" in resp_s4.script
+    assert "[SIGH]" in resp_s4.script
+    assert resp_s4.lint.valid is True
+
+
+def test_writer_receipt_book_injection_hydration_and_gentle_isolation(tmp_path: Path) -> None:
+    from app.schemas import ReceiptBookContext, ReceiptBookOtherTask
+
+    settings = make_test_settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_db_path)
+
+    # Seed cross-task SQLite state
+    t_other = store.create_task(
+        TaskCreate(title="Clean kitchen sink", group_name="Chores", snooze_count=4)
+    )
+    t_curr = store.create_task(
+        TaskCreate(title="Return air pump to Vasantha", group_name="People & admin", snooze_count=2)
+    )
+    store.log_outcome(
+        OutcomeCreate(
+            task_id=t_other.id,
+            event_type="excuse_reply",
+            excuse_bucket="later",
+            excuse_text="Later",
+        )
+    )
+    store.log_outcome(
+        OutcomeCreate(
+            task_id=t_curr.id,
+            event_type="excuse_reply",
+            excuse_bucket="later",
+            excuse_text="Later",
+        )
+    )
+
+    # 1. /api/roast auto-hydrates receipt_book from SQLite on tease/roast
+    fake_roast = FakeChatSDKClient(content="<confused>Six snoozes today... [LAUGH] Nice streak.")
+    app = create_app(settings)
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_roast
+    )
+    app.dependency_overrides[get_store] = lambda: store
+    client = TestClient(app)
+
+    r_tease = client.post(
+        "/api/roast",
+        json={
+            "task": "Return air pump to Vasantha",
+            "snooze_count": 2,
+            "tone_mode": "tease",
+            "roast_level": 1,
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+        },
+    )
+    assert r_tease.status_code == 200
+    tease_msgs = fake_roast.calls[0]["messages"]
+    tease_sys = next(m["content"] for m in tease_msgs if m["role"] == "system")
+    tease_user = next(m["content"] for m in tease_msgs if m["role"] == "user")
+    assert "RECEIPT BOOK CALLBACK" in tease_sys
+    assert "Receipt book: Completed today: 0 | Total snoozes across tasks: 6 | Repeat excuse: Later | Also dodging: Clean kitchen sink (4 snoozes)" in tease_user
+
+    # 2. Gentle mode (roast_level=0) omits receipt_book even if explicitly supplied AND skips SQLite hydration
+    fake_gentle = FakeChatSDKClient(content="Hey, leave Stats assignment for tonight. Rest up.")
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_gentle
+    )
+    r_gentle = client.post(
+        "/api/roast",
+        json={
+            "task": "Stats assignment",
+            "snooze_count": 4,
+            "tone_mode": "roast",
+            "roast_level": 0,
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "excuse": "Feeling burned out",
+            "receipt_book": ReceiptBookContext(
+                done_today=0,
+                snoozes_today=6,
+                top_excuse="Later",
+                highest_snoozed_other_task=ReceiptBookOtherTask(
+                    title="Clean kitchen sink", snooze_count=4
+                ),
+            ).model_dump(),
+        },
+    )
+    assert r_gentle.status_code == 200
+    gentle_msgs = fake_gentle.calls[0]["messages"]
+    gentle_sys = next(m["content"] for m in gentle_msgs if m["role"] == "system")
+    gentle_user = next(m["content"] for m in gentle_msgs if m["role"] == "user")
+    assert "Receipt book" not in gentle_user
+    assert "RECEIPT BOOK" not in gentle_sys
+    assert "Completed today" not in gentle_user
+    assert "Clean kitchen sink" not in gentle_user
+    assert "Later" not in gentle_user
+    assert "Snooze count" not in gentle_user
+    assert fake_gentle.calls[0]["temperature"] == 0.35
+    assert fake_gentle.calls[0]["top_p"] == 1.0
+
+
+def test_sqlite_get_receipt_book_accuracy(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "receipts.db")
+    now = datetime(2026, 12, 26, 15, 0, 0, tzinfo=timezone.utc)
+
+    # Done today (1)
+    t_done_today = store.create_task(TaskCreate(title="Send invoice", group_name="People & admin"))
+    store.update_task(t_done_today.id, TaskUpdate(status="done"))
+    # Set completed_at deterministically to `now`
+    with store._connect() as conn:
+        conn.execute(
+            "UPDATE tasks SET completed_at = ?, updated_at = ? WHERE id = ?",
+            (to_iso(now - timedelta(hours=1)), to_iso(now - timedelta(hours=1)), t_done_today.id),
+        )
+
+    # Done yesterday (should NOT count in done_today)
+    t_done_old = store.create_task(TaskCreate(title="Old errand", group_name="Chores"))
+    store.update_task(t_done_old.id, TaskUpdate(status="done"))
+    with store._connect() as conn:
+        conn.execute(
+            "UPDATE tasks SET completed_at = ?, updated_at = ? WHERE id = ?",
+            (to_iso(now - timedelta(days=1)), to_iso(now - timedelta(days=1)), t_done_old.id),
+        )
+
+    # Active open tasks
+    t_curr = store.create_task(
+        TaskCreate(title="Wash left table dishes", group_name="Chores", snooze_count=4)
+    )
+    t_other_hi = store.create_task(
+        TaskCreate(title="Return air pump to Vasantha", group_name="People & admin", snooze_count=3)
+    )
+    t_other_lo = store.create_task(
+        TaskCreate(title="Water plants", group_name="Chores", snooze_count=1)
+    )
+
+    # Log excuses: 2x later, 1x busy, 3x not_okay (must be excluded from roast receipts!)
+    for bucket in ("later", "later", "busy", "not_okay", "not_okay", "not_okay"):
+        store.log_outcome(
+            OutcomeCreate(
+                task_id=t_curr.id,
+                event_type="excuse_reply",
+                excuse_bucket=bucket,  # type: ignore[arg-type]
+            ),
+            created_at=to_iso(now - timedelta(minutes=10)),
+        )
+
+    rb = store.get_receipt_book(exclude_task_title="Wash left table dishes", now=now)
+    assert rb.done_today == 1
+    assert rb.snoozes_today == 8  # 4 + 3 + 1 across open tasks
+    assert rb.top_excuse == "Later"
+    assert rb.highest_snoozed_other_task is not None
+    assert rb.highest_snoozed_other_task.title == "Return air pump to Vasantha"
+    assert rb.highest_snoozed_other_task.snooze_count == 3
+
+    # Excluding the only >=2 task besides t_curr leaves Water plants (snooze_count=1 < 2) -> None
+    store.delete_task(t_curr.id)
+    rb_none = store.get_receipt_book(exclude_task_title="Return air pump to Vasantha", now=now)
+    assert rb_none.highest_snoozed_other_task is None
+    assert t_other_hi.id != t_other_lo.id
+
+
+def test_parse_reminder_grounding_zero_temp_and_422_abstention(tmp_path: Path) -> None:
+    from app.services.writer import PARSE_ABSTAIN_MESSAGE
+
+    settings = make_test_settings(tmp_path)
+
+    # 1. Valid parse uses temperature=0.0 and prompt has zero canned item/person few-shots
+    fake_ok = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "understood": True,
+                "title": "Call customer care",
+                "due_at": "2026-12-27T10:00:00+11:00",
+                "group_name": "People & admin",
+                "important": False,
+                "roast_level": "medium",
+                "first_nudge_minutes": 30,
+                "nudge_count": None,
+            }
+        )
+    )
+    app = create_app(settings)
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_ok
+    )
+    client = TestClient(app)
+
+    r_ok = client.post(
+        "/api/parse",
+        json={
+            "text": "Call customer care tomorrow at 10 am",
+            "reference_iso": "2026-12-26T19:15:00+11:00",
+        },
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["understood"] is True
+    assert r_ok.json()["title"] == "Call customer care"
+    assert fake_ok.calls[0]["temperature"] == 0.0
+
+    parse_sys = next(
+        m["content"] for m in fake_ok.calls[0]["messages"] if m["role"] == "system"
+    )
+    lower_sys = parse_sys.lower()
+    for leaked in ("air pump", "vasantha", "vasanth", "karthik", "charger", "examples:"):
+        assert leaked not in lower_sys
+    assert "STRICT GROUNDING" in parse_sys
+    assert "ABSTENTION" in parse_sys
+
+    # 2. Empty, whitespace, and punctuation-only transcripts return 422 WITHOUT invoking the LLM
+    fake_never = FakeChatSDKClient(content='{"understood": true, "title": "Should not run"}')
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_never
+    )
+    for bad_input in ("", "   ", "...", "?!", "a"):
+        r_bad = client.post("/api/parse", json={"text": bad_input})
+        assert r_bad.status_code == 422, f"Expected 422 for {bad_input!r}"
+        assert r_bad.json()["detail"] == PARSE_ABSTAIN_MESSAGE
+    assert len(fake_never.calls) == 0
+
+    # 3. LLM returning {"understood": false, "title": ""} returns 422 instead of fabricating a title
+    fake_abstain = FakeChatSDKClient(content='{"understood": false, "title": ""}')
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_abstain
+    )
+    r_abstain = client.post("/api/parse", json={"text": "hmm uhh okay"})
+    assert r_abstain.status_code == 422
+    assert r_abstain.json()["detail"] == PARSE_ABSTAIN_MESSAGE
+    assert len(fake_abstain.calls) == 1
+    assert fake_abstain.calls[0]["temperature"] == 0.0
+
+
+def test_writer_intonation_choreography_and_gentle_omission(tmp_path: Path) -> None:
+    from app.schemas import RoastRequest
+
+    settings = make_test_settings(tmp_path)
+
+    def _sys_prompt(req: RoastRequest) -> str:
+        fake = FakeChatSDKClient(content="<confused>Clean test line.")
+        svc = WriterService(settings, client=fake)
+        asyncio.run(svc.generate_roast(req))
+        return next(
+            m["content"] for m in fake.calls[0]["messages"] if m["role"] == "system"
+        )
+
+    # Tanglish native tease: intonation choreography + Tamil pitch particles
+    ta_tease = _sys_prompt(
+        RoastRequest(
+            task="Bring parcel inside from front door",
+            snooze_count=2,
+            tone_mode="tease",
+            roast_level=1,
+            voice_pack="tanglish_banter",
+            language_code="ta-IN",
+            native_script=True,
+        )
+    )
+    assert "WRITE FOR THE EAR (INTONATION CHOREOGRAPHY)" in ta_tease
+    assert "ஆ?, ல?, தானே?, பாரு" in ta_tease
+
+    # Hinglish native Snooze 3 brutal: intonation choreography + Hindi pitch particles + mid-line pivot
+    hi_brutal = _sys_prompt(
+        RoastRequest(
+            task="Submit practice mock test",
+            snooze_count=3,
+            tone_mode="roast",
+            roast_level=2,
+            voice_pack="hinglish_drama",
+            language_code="hi-IN",
+            native_script=True,
+        )
+    )
+    assert "WRITE FOR THE EAR (INTONATION CHOREOGRAPHY)" in hi_brutal
+    assert "ना?, यार, अरे, भाई" in hi_brutal
+    assert "mid-line closing tags" in hi_brutal
+
+    # Snooze 4+ cold_resignation: keeps flat quiet cadence (no <angry> pitch pivot recommendation)
+    cold_prompt = _sys_prompt(
+        RoastRequest(
+            task="Submit practice mock test",
+            snooze_count=4,
+            tone_mode="roast",
+            roast_level=2,
+            voice_pack="deadpan_en",
+            language_code="en-IN",
+            native_script=True,
+        )
+    )
+    assert "WRITE FOR THE EAR (INTONATION CHOREOGRAPHY)" in cold_prompt
+    assert "Snooze 4+ cold resignation" in cold_prompt
+    assert "mid-line closing tags" not in cold_prompt
+
+    # Gentle mode completely omits intonation choreography & pitch particles
+    gentle_prompt = _sys_prompt(
+        RoastRequest(
+            task="Stats assignment",
+            snooze_count=4,
+            tone_mode="roast",
+            roast_level=0,
+            voice_pack="tanglish_banter",
+            language_code="ta-IN",
+            native_script=True,
+        )
+    )
+    assert "INTONATION CHOREOGRAPHY" not in gentle_prompt
+    assert "Spoken pitch particles" not in gentle_prompt
 
 
 # ---------------------------------------------------------------------------
@@ -701,6 +1535,46 @@ def test_stt_and_mayura_concurrent_three_scripts(tmp_path: Path) -> None:
         "spoken-form-in-native",
     }
     assert fake_speech.max_concurrent_translations == 3
+
+
+def test_stt_normalizes_codec_mime_types(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_db_path)
+    fake_speech = FakeSpeechSDKClient()
+    service = SpeechService(settings, client=fake_speech)
+
+    app = create_app(settings)
+    app.dependency_overrides[get_speech_service] = lambda: service
+    app.dependency_overrides[get_store] = lambda: store
+    client = TestClient(app)
+
+    # 1. Chrome MediaRecorder MIME: audio/webm;codecs=opus -> audio/webm
+    r_webm = client.post(
+        "/api/stt",
+        files={"file": ("recording.webm", b"fake-webm-opus", "audio/webm;codecs=opus")},
+        data={"mode": "codemix"},
+    )
+    assert r_webm.status_code == 200
+    assert fake_speech.stt_calls[0]["file"][2] == "audio/webm"
+
+    # 2. Safari MediaRecorder MIME: audio/mp4;codecs=mp4a.40.2 -> audio/mp4
+    r_mp4 = client.post(
+        "/api/stt",
+        files={"file": ("recording.mp4", b"fake-mp4-aac", "audio/mp4;codecs=mp4a.40.2")},
+        data={"mode": "codemix"},
+    )
+    assert r_mp4.status_code == 200
+    assert fake_speech.stt_calls[1]["file"][2] == "audio/mp4"
+
+    # 3. Direct SpeechService call also strips codec params
+    asyncio.run(
+        service.transcribe_audio(
+            audio_bytes=b"direct-bytes",
+            filename="clip.webm",
+            content_type="AUDIO/WEBM; codecs=opus",
+        )
+    )
+    assert fake_speech.stt_calls[2]["file"][2] == "audio/webm"
 
 
 # ---------------------------------------------------------------------------
