@@ -7,13 +7,22 @@
 import { create } from 'zustand';
 
 import { apiClient, type ApiClient } from './apiClient';
-import { sortTasksByPriority } from './ordering';
+import {
+  createInitialLivingCardContext,
+  transitionLivingCard,
+  type LivingCardContext,
+  type LivingCardEvent,
+} from './livingCardMachine';
+import { parseIsoTimestamp, sortTasksByPriority } from './ordering';
+import { stripBulbulTags } from './tagLinter';
 import {
   BULBUL_PRO_SPEAKERS,
   DISTRESS_SAFETY_THRESHOLD,
   SUPPORT_LINE,
   type ActiveAudioClip,
   type AudioPlaybackStatus,
+  type BriefingResponse,
+  type CarouselScriptPair,
   type CarouselState,
   type FeedbackCreate,
   type FeedbackRecord,
@@ -21,8 +30,10 @@ import {
   type HealthResponse,
   type InsightsSummary,
   type KeyValueStorage,
+  type MomBannerPayload,
   type NumericRoastLevel,
   type OutcomeCreate,
+  type PendingAudioUnlock,
   type PhoneView,
   type PrismEvaluateResponse,
   type TTSResponse,
@@ -32,12 +43,14 @@ import {
   type TaskUpdate,
   type VoicePackId,
   type VoiceSettings,
+  type WriterTelemetryMeta,
 } from './types';
 import {
   DEFAULT_VOICE_SETTINGS,
   GREETING_SCENARIOS,
   buildDemoSeedTasks,
   getVoicePack,
+  migrateLegacyVoiceSettings,
 } from './voicePacks';
 
 export const DEFAULT_SANDBOX_SCRIPT =
@@ -165,6 +178,9 @@ function sanitizePersistedSettings(raw: Partial<VoiceSettings>): Partial<VoiceSe
   if (typeof raw.streamingPreferred === 'boolean') {
     next.streamingPreferred = raw.streamingPreferred;
   }
+  if (typeof raw.handsFreeReply === 'boolean') {
+    next.handsFreeReply = raw.handsFreeReply;
+  }
   return next;
 }
 
@@ -214,22 +230,30 @@ export interface RoastStoreState {
   // Tasks & habits
   tasks: TaskRecord[];
   tasksLoading: boolean;
+  tasksLoaded: boolean;
   tasksError: string | null;
   habits: HabitRecord[];
 
-  // 6-state carousel state
+  // 6-state carousel & unified Living Roast Card state
   carouselStates: Record<string, CarouselState>;
   carouselIndex: number;
   promotedTaskId: string | null;
   excuseDrafts: Record<string, string>;
   recentExcusesByTask: Record<string, string[]>;
-  carouselScripts: Record<string, string>;
+  carouselScripts: Record<string, CarouselScriptPair>;
+  livingCard: LivingCardContext;
+  momBanner: MomBannerPayload | null;
 
   // Active voice pack & Bulbul settings
   voiceSettings: VoiceSettings;
   lateNightMode: boolean;
   greetingScenarioIndex: number | null;
   greetingReplayNonce: number;
+
+  // Hybrid flatmate greeting deck & app-open briefing session state
+  briefingCache: Record<string, BriefingResponse>;
+  briefingAutoplayAttempted: boolean;
+  briefingUnlockPending: boolean;
 
   // Tag sandbox shared script
   sandboxScript: string;
@@ -239,7 +263,9 @@ export interface RoastStoreState {
   audioStatus: AudioPlaybackStatus;
   activeClipId: string | null;
   audioError: string | null;
+  pendingAudioUnlock: PendingAudioUnlock | null;
   lastClip: ActiveAudioClip | null;
+  lastWriterMeta: WriterTelemetryMeta | null;
   lastTakes: TTSResponse[];
   takeCounters: Record<string, number>;
 
@@ -277,11 +303,22 @@ export interface RoastStoreActions {
   toggleTaskDone: (taskId: string) => Promise<TaskRecord | null>;
   snoozeTask: (taskId: string) => Promise<TaskRecord | null>;
 
-  // Carousel 6-state controls & Prism excuse routing
+  // Carousel 6-state controls, Living Card machine & Mom Banner
   setCarouselState: (taskId: string, state: CarouselState) => void;
   setCarouselIndex: (index: number) => void;
+  promoteTaskToCarousel: (taskId: string) => void;
+  clearPromotedTask: (taskId?: string | null) => void;
+  spotlightNudgeTask: (taskId: string) => void;
+  dispatchLivingCard: (event: LivingCardEvent) => LivingCardContext;
+  commitDeferredDoneTask: () => void;
+  syncTaskFromServer: (updated: TaskRecord) => void;
+  showMomBanner: (payload: MomBannerPayload) => void;
+  dismissMomBanner: () => void;
   setExcuseDraft: (taskId: string, draft: string) => void;
-  setCarouselScript: (taskId: string, script: string) => void;
+  setCarouselScript: (
+    taskId: string,
+    script: string | CarouselScriptPair,
+  ) => void;
   evaluateTaskExcuse: (
     taskId: string,
     excuse: string,
@@ -293,6 +330,9 @@ export interface RoastStoreActions {
   updateVoiceSettings: (patch: Partial<VoiceSettings>) => void;
   setLateNightMode: (enabled: boolean) => void;
   triggerGreetingScenario: (index: number | null) => void;
+  setCachedBriefing: (cacheKey: string, briefing: BriefingResponse) => void;
+  markBriefingAutoplayAttempted: () => void;
+  setBriefingUnlockPending: (pending: boolean) => void;
   setSandboxScript: (script: string, sourceLabel?: string | null) => void;
   resetDemoState: () => Promise<void>;
 
@@ -302,7 +342,10 @@ export interface RoastStoreActions {
     activeClipId?: string | null,
     error?: string | null,
   ) => void;
+  setPendingAudioUnlock: (unlock: PendingAudioUnlock | null) => void;
+  clearPendingAudioUnlock: () => void;
   recordAudioClip: (clip: ActiveAudioClip) => void;
+  recordWriterMeta: (meta: WriterTelemetryMeta) => void;
   setLastTakes: (takes: TTSResponse[]) => void;
   nextTakeNumber: (cacheKey: string, forceNewTake: boolean) => number;
 
@@ -330,9 +373,13 @@ function syncCarouselStates(
 ): Record<string, CarouselState> {
   const next: Record<string, CarouselState> = {};
   for (const task of tasks) {
-    next[task.id] = task.gentle_mode
-      ? 'gentle'
-      : existing[task.id] ?? task.carousel_state ?? 'ask';
+    if (task.carousel_state === 'muted') {
+      next[task.id] = 'muted';
+    } else if (task.gentle_mode) {
+      next[task.id] = 'gentle';
+    } else {
+      next[task.id] = existing[task.id] ?? task.carousel_state ?? 'ask';
+    }
   }
   return next;
 }
@@ -344,6 +391,7 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
 
   tasks: [],
   tasksLoading: false,
+  tasksLoaded: false,
   tasksError: null,
   habits: DEFAULT_HABITS,
 
@@ -353,11 +401,17 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
   excuseDrafts: {},
   recentExcusesByTask: {},
   carouselScripts: {},
+  livingCard: createInitialLivingCardContext(),
+  momBanner: null,
 
   voiceSettings: { ...DEFAULT_VOICE_SETTINGS },
   lateNightMode: false,
   greetingScenarioIndex: null,
   greetingReplayNonce: 0,
+
+  briefingCache: {},
+  briefingAutoplayAttempted: false,
+  briefingUnlockPending: false,
 
   sandboxScript: DEFAULT_SANDBOX_SCRIPT,
   sandboxSourceLabel: null,
@@ -365,7 +419,9 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
   audioStatus: 'idle',
   activeClipId: null,
   audioError: null,
+  pendingAudioUnlock: null,
   lastClip: null,
+  lastWriterMeta: null,
   lastTakes: [],
   takeCounters: {},
 
@@ -406,9 +462,14 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
       return;
     }
     const clean = sanitizePersistedSettings(parsed);
-    set((state) => ({
-      voiceSettings: { ...state.voiceSettings, ...clean },
-    }));
+    const migrated = migrateLegacyVoiceSettings(clean);
+    set((state) => {
+      const nextSettings: VoiceSettings = { ...state.voiceSettings, ...migrated };
+      if (migrated !== clean) {
+        persistVoiceSettings(nextSettings);
+      }
+      return { voiceSettings: nextSettings };
+    });
   },
 
   bootstrapApp: async () => {
@@ -452,11 +513,12 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
       set((state) => ({
         tasks,
         tasksLoading: false,
+        tasksLoaded: true,
         carouselStates: syncCarouselStates(tasks, state.carouselStates),
       }));
       return tasks;
     } catch (err) {
-      set({ tasksLoading: false, tasksError: errorMessage(err) });
+      set({ tasksLoading: false, tasksLoaded: true, tasksError: errorMessage(err) });
       return get().tasks;
     }
   },
@@ -483,15 +545,25 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
       const tasks = sortTasksByPriority(
         state.tasks.map((t) => (t.id === taskId ? updated : t)),
       );
-      const nextCarouselState: CarouselState = updated.gentle_mode
-        ? 'gentle'
-        : patch.carousel_state ?? updated.carousel_state;
+      const nextCarouselState: CarouselState =
+        updated.carousel_state === 'muted'
+          ? 'muted'
+          : updated.gentle_mode
+            ? 'gentle'
+            : patch.carousel_state ?? updated.carousel_state;
+      const dueMs = parseIsoTimestamp(updated.due_at);
+      const shouldClearPromoted =
+        state.promotedTaskId === taskId &&
+        (updated.status !== 'open' ||
+          updated.carousel_state === 'muted' ||
+          (dueMs !== null && dueMs > Date.now()));
       return {
         tasks,
         carouselStates: {
           ...state.carouselStates,
           [taskId]: nextCarouselState,
         },
+        ...(shouldClearPromoted ? { promotedTaskId: null } : {}),
       };
     });
     return updated;
@@ -570,6 +642,145 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
     set({ carouselIndex: Math.max(0, index) });
   },
 
+  promoteTaskToCarousel: (taskId) => {
+    set((state) => {
+      const target = state.tasks.find((t) => t.id === taskId);
+      if (!target || target.status !== 'open' || target.carousel_state === 'muted') {
+        return {};
+      }
+      return {
+        promotedTaskId: taskId,
+        carouselIndex: 0,
+        carouselStates: {
+          ...state.carouselStates,
+          [taskId]: target.gentle_mode
+            ? ('gentle' as const)
+            : state.carouselStates[taskId] ?? target.carousel_state ?? 'ask',
+        },
+      };
+    });
+  },
+
+  clearPromotedTask: (taskId = null) => {
+    set((state) => {
+      if (taskId === null || state.promotedTaskId === taskId) {
+        return { promotedTaskId: null };
+      }
+      return {};
+    });
+  },
+
+  spotlightNudgeTask: (taskId) => {
+    set((state) => {
+      const target = state.tasks.find((t) => t.id === taskId);
+      const nextCarouselStates = target
+        ? {
+            ...state.carouselStates,
+            [taskId]:
+              target.carousel_state === 'muted'
+                ? ('muted' as const)
+                : target.gentle_mode
+                  ? ('gentle' as const)
+                  : state.carouselStates[taskId] ?? target.carousel_state ?? 'ask',
+          }
+        : state.carouselStates;
+      return {
+        promotedTaskId: taskId,
+        carouselIndex: 0,
+        activeView: 'today',
+        selectedGroup: null,
+        carouselStates: nextCarouselStates,
+      };
+    });
+  },
+
+  dispatchLivingCard: (event) => {
+    const prev = get().livingCard;
+    const next = transitionLivingCard(prev, event);
+    const deferred = prev.deferredDoneTask;
+    const settledToIdle = prev.state !== 'IDLE' && next.state === 'IDLE';
+
+    set((state) => {
+      let nextTasks = state.tasks;
+      if (settledToIdle && deferred) {
+        nextTasks = sortTasksByPriority(
+          state.tasks.map((t) => (t.id === deferred.id ? deferred : t)),
+        );
+      }
+      const nextCarouselStates =
+        next.state === 'GENTLE' && next.activeTaskId
+          ? { ...state.carouselStates, [next.activeTaskId]: 'gentle' as const }
+          : state.carouselStates;
+
+      const clearPromotedOnSettle =
+        settledToIdle &&
+        prev.activeTaskId !== null &&
+        state.promotedTaskId === prev.activeTaskId;
+
+      return {
+        livingCard: next,
+        tasks: nextTasks,
+        carouselStates: nextCarouselStates,
+        ...(clearPromotedOnSettle ? { promotedTaskId: null } : {}),
+        ...(next.state === 'IDLE' ? { pendingAudioUnlock: null } : {}),
+      };
+    });
+
+    if (settledToIdle && deferred) {
+      void get().loadInsights();
+    }
+
+    return next;
+  },
+
+  commitDeferredDoneTask: () => {
+    const deferred = get().livingCard.deferredDoneTask;
+    if (!deferred) {
+      return;
+    }
+    set((state) => ({
+      tasks: sortTasksByPriority(
+        state.tasks.map((t) => (t.id === deferred.id ? deferred : t)),
+      ),
+      livingCard: { ...state.livingCard, deferredDoneTask: null },
+    }));
+    void get().loadInsights();
+  },
+
+  syncTaskFromServer: (updated) => {
+    set((state) => {
+      const dueMs = parseIsoTimestamp(updated.due_at);
+      const shouldClearPromoted =
+        state.promotedTaskId === updated.id &&
+        (updated.status !== 'open' ||
+          updated.carousel_state === 'muted' ||
+          (dueMs !== null && dueMs > Date.now()));
+      return {
+        tasks: sortTasksByPriority(
+          state.tasks.map((t) => (t.id === updated.id ? updated : t)),
+        ),
+        carouselStates: {
+          ...state.carouselStates,
+          [updated.id]:
+            updated.carousel_state === 'muted'
+              ? ('muted' as const)
+              : updated.gentle_mode
+                ? ('gentle' as const)
+                : updated.carousel_state ?? state.carouselStates[updated.id] ?? 'ask',
+        },
+        ...(shouldClearPromoted ? { promotedTaskId: null } : {}),
+      };
+    });
+  },
+
+  showMomBanner: (payload) => {
+    set({ momBanner: payload });
+  },
+
+  dismissMomBanner: () => {
+    set({ momBanner: null });
+  },
+
   setExcuseDraft: (taskId, draft) => {
     set((state) => ({
       excuseDrafts: { ...state.excuseDrafts, [taskId]: draft },
@@ -577,8 +788,15 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
   },
 
   setCarouselScript: (taskId, script) => {
+    const pair: CarouselScriptPair =
+      typeof script === 'string'
+        ? { tts: script, ui: stripBulbulTags(script) }
+        : {
+            tts: script.tts,
+            ui: script.ui || stripBulbulTags(script.tts),
+          };
     set((state) => ({
-      carouselScripts: { ...state.carouselScripts, [taskId]: script },
+      carouselScripts: { ...state.carouselScripts, [taskId]: pair },
     }));
   },
 
@@ -630,9 +848,27 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
             language_code: pack.languageCode,
             native_script: settings.nativeScript,
           });
+          get().recordWriterMeta({
+            op: 'step',
+            source: stepRes.source ?? 'sarvam',
+            model: stepRes.model,
+            fallback_reason: stepRes.fallback_reason ?? null,
+            latency_ms: stepRes.latency_ms,
+            created_at: new Date().toISOString(),
+          });
           smallestStep = stepRes.smallest_step;
-          get().setCarouselScript(taskId, stepRes.spoken_script);
+          get().setCarouselScript(taskId, {
+            tts: stepRes.spoken_script,
+            ui: stepRes.smallest_step,
+          });
         } catch {
+          get().recordWriterMeta({
+            op: 'step',
+            source: 'fallback',
+            model: 'local-fallback',
+            fallback_reason: 'client_http_error',
+            created_at: new Date().toISOString(),
+          });
           // Non-fatal: keep fallback smallest step if 105B is temporarily unavailable
         }
       }
@@ -695,6 +931,7 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
         packId,
         speaker: pack.primarySpeaker,
         pace: pack.defaultPace,
+        loudness: pack.defaultLoudness,
       };
       persistVoiceSettings(next);
       return { voiceSettings: next };
@@ -732,20 +969,42 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
     }));
   },
 
+  setCachedBriefing: (cacheKey, briefing) => {
+    set((state) => ({
+      briefingCache: {
+        ...state.briefingCache,
+        [cacheKey]: briefing,
+      },
+    }));
+  },
+
+  markBriefingAutoplayAttempted: () => {
+    set({ briefingAutoplayAttempted: true });
+  },
+
+  setBriefingUnlockPending: (pending) => {
+    set({ briefingUnlockPending: pending });
+  },
+
   setSandboxScript: (script, sourceLabel = null) => {
     set({ sandboxScript: script, sandboxSourceLabel: sourceLabel });
   },
 
   resetDemoState: async () => {
-    const existing = await boundClient.listTasks({ ordered: false });
-    if (existing.length > 0) {
-      await Promise.allSettled(existing.map((t) => boundClient.deleteTask(t.id)));
-    }
-    const seedPayloads = buildDemoSeedTasks(new Date());
-    const created: TaskRecord[] = [];
-    for (const payload of seedPayloads) {
-      const task = await boundClient.createTask(payload);
-      created.push(task);
+    let created: TaskRecord[];
+    try {
+      created = await boundClient.resetDemoTasks();
+    } catch {
+      const existing = await boundClient.listTasks({ ordered: false });
+      if (existing.length > 0) {
+        await Promise.allSettled(existing.map((t) => boundClient.deleteTask(t.id)));
+      }
+      const seedPayloads = buildDemoSeedTasks(new Date());
+      created = [];
+      for (const payload of seedPayloads) {
+        const task = await boundClient.createTask(payload);
+        created.push(task);
+      }
     }
     const sorted = sortTasksByPriority(created);
     const resetHabits = DEFAULT_HABITS.map((h) => ({ ...h }));
@@ -757,15 +1016,21 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
       carouselStates: syncCarouselStates(sorted, {}),
       carouselIndex: 0,
       promotedTaskId: null,
+      pendingAudioUnlock: null,
+      livingCard: createInitialLivingCardContext(),
+      momBanner: null,
       excuseDrafts: {},
       recentExcusesByTask: {},
       carouselScripts: {},
       lastPrism: null,
       lastPrismInput: null,
       prismError: null,
+      lastWriterMeta: null,
       greetingScenarioIndex: null,
       lateNightMode: false,
       greetingReplayNonce: state.greetingReplayNonce + 1,
+      briefingCache: {},
+      briefingUnlockPending: false,
       activeView: 'today',
       selectedGroup: null,
       sandboxScript: DEFAULT_SANDBOX_SCRIPT,
@@ -784,8 +1049,20 @@ export const useRoastStore = create<RoastStore>((set, get) => ({
     });
   },
 
+  setPendingAudioUnlock: (unlock) => {
+    set({ pendingAudioUnlock: unlock });
+  },
+
+  clearPendingAudioUnlock: () => {
+    set({ pendingAudioUnlock: null });
+  },
+
   recordAudioClip: (clip) => {
     set({ lastClip: clip });
+  },
+
+  recordWriterMeta: (meta) => {
+    set({ lastWriterMeta: meta });
   },
 
   setLastTakes: (takes) => {

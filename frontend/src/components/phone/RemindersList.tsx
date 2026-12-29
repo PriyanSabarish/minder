@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { parseIsoTimestamp, partitionTodayTasks } from '../../core/ordering';
+import { useLiveClock } from '../../adapters/useLiveClock';
+import { partitionTodayTasks } from '../../core/ordering';
 import { useRoastStore } from '../../core/store';
+import { computeHoursUntilDue } from '../../core/timeMapping';
 import type { TaskRecord } from '../../core/types';
 import { TaskRow } from './TaskRow';
 
-const DEFAULT_GROUPS = ['Assignments', 'People & admin', 'Chores'] as const;
+const DEFAULT_GROUPS = [
+  'People & Admin',
+  'Chores',
+  'Assignments',
+  'Personal',
+] as const;
 const GROUP_PREVIEW_LIMIT = 3;
-const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -20,6 +26,7 @@ interface RemindersListProps {
 export function RemindersList({ onTaskPromoted }: RemindersListProps) {
   const tasks = useRoastStore((s) => s.tasks);
   const promotedTaskId = useRoastStore((s) => s.promotedTaskId);
+  const livingCard = useRoastStore((s) => s.livingCard);
   const sortByTime = useRoastStore((s) => s.sortByTime);
   const setSortByTime = useRoastStore((s) => s.setSortByTime);
   const setActiveView = useRoastStore((s) => s.setActiveView);
@@ -49,10 +56,17 @@ export function RemindersList({ onTaskPromoted }: RemindersListProps) {
     };
   }, [menuOpen]);
 
+  const { nowMs } = useLiveClock();
+
+  const pinnedId =
+    livingCard.state !== 'IDLE' && livingCard.activeTaskId
+      ? livingCard.activeTaskId
+      : promotedTaskId;
+
   // Uses the exact same partitionTodayTasks() call as ProblemCarousel -> zero duplicates guaranteed
   const listTasks = useMemo(
-    () => partitionTodayTasks(tasks, new Date(), 4, promotedTaskId).list,
-    [promotedTaskId, tasks],
+    () => partitionTodayTasks(tasks, nowMs, 4, pinnedId).list,
+    [nowMs, pinnedId, tasks],
   );
 
   const groupedSections = useMemo(() => {
@@ -76,19 +90,18 @@ export function RemindersList({ onTaskPromoted }: RemindersListProps) {
   }, [listTasks]);
 
   const timeSections = useMemo(() => {
-    const nowMs = Date.now();
     const todayItems: TaskRecord[] = [];
     const upcomingItems: TaskRecord[] = [];
     for (const task of listTasks) {
-      const dueMs = parseIsoTimestamp(task.due_at);
-      if (dueMs !== null && dueMs <= nowMs + TWENTY_FOUR_HOURS_MS) {
+      const hrsUntilDue = computeHoursUntilDue(task.due_at, nowMs);
+      if (hrsUntilDue !== null && hrsUntilDue <= 24) {
         todayItems.push(task);
       } else {
         upcomingItems.push(task);
       }
     }
     return { todayItems, upcomingItems };
-  }, [listTasks]);
+  }, [listTasks, nowMs]);
 
   return (
     <div id="secs">

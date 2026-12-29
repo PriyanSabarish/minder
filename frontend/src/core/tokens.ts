@@ -111,6 +111,7 @@ export const CAROUSEL_CARD_HEIGHTS: Record<CarouselState, number> = {
   much: 240,
   busy: 180,
   gentle: 206,
+  muted: 0,
 };
 
 export const TOKENS = {

@@ -1,0 +1,38 @@
+# Git & editor metadata
+.git
+.gitignore
+
+# Secrets & local environment files
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Dependencies & caches
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+
+# Local runtime state & caches
+backend/data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite3
+**/*.sqlite3-wal
+**/*.sqlite3-shm
+backend/audio_cache
+tts_cache
+
+# Local build outputs & non-runtime files
+frontend/dist
+evals
+docs
+probe_writer.py
+HANDOFF.md
+ANTIGRAVITY_BUILD_PLAN.md
+GEMINI.md
+README.md
+fly.toml

@@ -13,6 +13,8 @@ dependencies = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "python-multipart>=0.0.37",
+    "pywebpush>=2.5.0",
+    "py-vapid>=1.9.6",
 ]
 
 [tool.pytest.ini_options]

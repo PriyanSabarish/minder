@@ -3,6 +3,12 @@
  * Every speaker ID is verified against BULBUL_PRO_SPEAKERS in types.ts / backend/app/schemas.py.
  */
 
+import {
+  addLocalDays,
+  buildLocalIso,
+  formatUtcMsAsLocalIso,
+  utcMsToLocalParts,
+} from './timeMapping';
 import type {
   BulbulLanguageCode,
   BulbulProSpeaker,
@@ -34,11 +40,12 @@ export interface VoicePackDefinition {
   gentleSpeaker: BulbulProSpeaker;
   whisperSpeaker: BulbulProSpeaker;
   defaultPace: number;
+  defaultLoudness: number;
   greeting: (lateNight: boolean) => ScriptVariant;
   calmPreview: (title: string, timeLabel?: string | null) => ScriptVariant;
   sarcasticNudge: (title: string) => ScriptVariant;
   roastPreview: (title: string, level: RoastLevelName) => ScriptVariant;
-  carouselReply: (state: Exclude<CarouselState, 'ask' | 'why'>) => ScriptVariant;
+  carouselReply: (state: Exclude<CarouselState, 'ask' | 'why' | 'muted'>) => ScriptVariant;
 }
 
 export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
@@ -53,6 +60,7 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     gentleSpeaker: 'simran_en_therapist',
     whisperSpeaker: 'neha_en_latenight',
     defaultPace: 1.0,
+    defaultLoudness: 1.0,
     greeting: (lateNight) =>
       lateNight
         ? {
@@ -128,6 +136,7 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     gentleSpeaker: 'ratan_hi_latenight_warm',
     whisperSpeaker: 'simran_hi_latenight',
     defaultPace: 1.0,
+    defaultLoudness: 1.0,
     greeting: (lateNight) =>
       lateNight
         ? {
@@ -217,24 +226,21 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     languageCode: 'ta-IN',
     languageTag: 'ta-IN',
     description:
-      'Relaxed Chennai Pechu Tamil + English nouns (1.06× default pace; toggle Romanized to A/B test).',
-    primarySpeaker: 'aravind_ta_suspense',
+      'Relaxed Chennai Pechu Tamil voice for Bulbul (Gokul narration · 1.20× pace · 1.70 loudness) with Romanized Tanglish on screen.',
+    primarySpeaker: 'gokul_ta_narration',
     gentleSpeaker: 'gokul_ta_narration',
     whisperSpeaker: 'gokul_ta_narration',
-    defaultPace: 1.06,
+    defaultPace: 1.2,
+    defaultLoudness: 1.7,
     greeting: (lateNight) =>
       lateNight
         ? {
             ui: '11:47 pm. Innum thoongalaya?',
             tts: '<whisper>ராத்திரி பதினொன்னு நாப்பத்தேழு ஆச்சு... இன்னும் scroll பண்ணிட்டே இருக்கியா, list wait பண்ணுது.',
-            roman:
-              '<whisper>Raathiri padhinonnu naappathezh aachu... innum scroll pannitte irukkiya, list wait pannudhu.',
           }
         : {
             ui: 'Moonu snooze aachu. En battery vera down aagudhu.',
             tts: '<confused>மூணு snooze ஆச்சு... [LAUGH] உன்ன remind பண்ணி என் battery வேற already down ஆகுது பாரு.',
-            roman:
-              '<confused>Moonu snooze aachu... [LAUGH] Unna remind panni en battery vera already down aagudhu paaru.',
           },
     calmPreview: (title, timeLabel) => ({
       ui: timeLabel
@@ -243,34 +249,27 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
       tts: timeLabel
         ? `${title} ${timeLabel} கு இருக்கு. மறக்காம இப்போ முடிச்சுட்டு வா.`
         : `${title} list ல இருக்கு. மறக்காம முடிச்சுட்டு வா.`,
-      roman: timeLabel
-        ? `${title} ${timeLabel} ku irukku. Marakkaama ippo mudichittu vaa.`
-        : `${title} list la irukku. Marakkaama mudichittu vaa.`,
     }),
     sarcasticNudge: (title) => ({
       ui: `${title} marubadi snooze aa? Apparam network illa nu pazhaya uruttu podaadha.`,
       tts: `<confused>${title} மறுபடி snooze ஆ? [LAUGH] அப்புறம் network இல்ல ன்னு அதே பழைய உருட்டு போடாத.`,
-      roman: `<confused>${title} marubadi snooze aa? [LAUGH] Apparam network illa nu adhe pazhaya uruttu podaadha.`,
     }),
     roastPreview: (title, level) => {
       if (level === 'gentle') {
         return {
           ui: `Innaiku ${title} vidu. Chill panni rest edu, naalaiku paathukalam.`,
           tts: `இன்னைக்கு ${title} விடு. Chill பண்ணி rest எடு, நாளைக்கு பாத்துக்கலாம்.`,
-          roman: `Innaiku ${title} vidu. Chill panni rest edu, naalaiku paathukalam.`,
         };
       }
       if (level === 'brutal') {
         return {
           ui: `${title}... moonu vaati snooze aachu! En snooze button kooda overtime kekudhu paaru.`,
           tts: `<angry>${title}... மூணு வாட்டி snooze ஆச்சு! [SIGH]</angry> என் snooze button கூட overtime கேக்குது பாரு, இப்போ போய் முடி.`,
-          roman: `<angry>${title}... moonu vaati snooze aachu! [SIGH]</angry> En snooze button kooda overtime kekudhu paaru, ippo poi mudi.`,
         };
       }
       return {
         ui: `${title}, moonu snooze aachu. Ivlo late aa vachirundhaa rent kudukkanum paaru.`,
         tts: `<confused>${title}, மூணு snooze ஆச்சு... [LAUGH] இவ்ளோ late ஆ வச்சிருந்தா அதுக்கு rent குடுக்கணும் பாரு.`,
-        roman: `<confused>${title}, moonu snooze aachu... [LAUGH] Ivlo late aa vachirundhaa adhukku rent kudukkanum paaru.`,
       };
     },
     carouselReply: (state) => {
@@ -279,28 +278,21 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
           return {
             ui: 'Apram paakalam. Nethum idhe plan thaan. Oru hour kazhichu thirumba varen.',
             tts: '<confused>அப்புறம் பாக்கலாம்... [LAUGH] நேத்தும் இதே plan தான். சரி, ஒரு hour கழிச்சு திரும்ப வரேன்.',
-            roman:
-              '<confused>Apram paakalam... [LAUGH] Nethum idhe plan thaan. Seri, oru hour kazhichu thirumba varen.',
           };
         case 'much':
           return {
             ui: 'Seri, perusa theriyudhu. Oru chinna step mattum eduppom.',
             tts: '[SIGH] சரி, தூரத்துல இருந்து பெருசா தெரியுது. ஒரு சின்ன step மட்டும் எடுப்போம்.',
-            roman:
-              '[SIGH] Seri, dhoorathula irundhu perusa theriyudhu. Oru chinna step mattum eduppom.',
           };
         case 'busy':
           return {
             ui: 'Puriyudhu, roast illa. Eppo free nu sollu.',
             tts: 'புரியுது, எந்த roast உம் இல்ல. எப்போ free ன்னு சொல்லு?',
-            roman: 'Puriyudhu, endha roast um illa. Eppo free nu sollu?',
           };
         case 'gentle':
           return {
             ui: 'Parava illa. Innaiku chill panni rest edu, naalaiku paathukalam.',
             tts: 'பரவாயில்ல. இன்னைக்கு chill பண்ணி rest எடு, நாளைக்கு பாத்துக்கலாம்.',
-            roman:
-              'Parava illa. Innaiku chill panni rest edu, naalaiku paathukalam.',
           };
       }
     },
@@ -317,6 +309,7 @@ export const VOICE_PACKS: Record<VoicePackId, VoicePackDefinition> = {
     gentleSpeaker: 'aparna_en_companion',
     whisperSpeaker: 'neha_en_latenight',
     defaultPace: 1.0,
+    defaultLoudness: 1.0,
     greeting: (lateNight) =>
       lateNight
         ? {
@@ -380,12 +373,40 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   speaker: VOICE_PACKS.deadpan_en.primarySpeaker,
   pace: VOICE_PACKS.deadpan_en.defaultPace,
   pitch: 0.0,
-  loudness: 1.0,
+  loudness: VOICE_PACKS.deadpan_en.defaultLoudness,
   nativeScript: true,
   autoSwapGentleSpeaker: false,
   defaultRoastLevel: 'medium',
   streamingPreferred: false,
+  handsFreeReply: true,
 };
+
+/**
+ * Exact-match migration for persisted Tanglish settings saved under the previous
+ * defaults (`aravind_ta_suspense` / pace `1.06` / loudness `1.0`). Leaves any
+ * user-customized speaker, pace, or loudness untouched.
+ */
+export function migrateLegacyVoiceSettings(
+  settings: Partial<VoiceSettings>,
+): Partial<VoiceSettings> {
+  if (
+    settings.packId === 'tanglish_banter' &&
+    settings.speaker === 'aravind_ta_suspense' &&
+    typeof settings.pace === 'number' &&
+    Math.abs(settings.pace - 1.06) < 0.001 &&
+    typeof settings.loudness === 'number' &&
+    Math.abs(settings.loudness - 1.0) < 0.001
+  ) {
+    const pack = VOICE_PACKS.tanglish_banter;
+    return {
+      ...settings,
+      speaker: pack.primarySpeaker,
+      pace: pack.defaultPace,
+      loudness: pack.defaultLoudness,
+    };
+  }
+  return settings;
+}
 
 export function getVoicePack(packId: VoicePackId): VoicePackDefinition {
   return VOICE_PACKS[packId] ?? VOICE_PACKS.deadpan_en;
@@ -479,76 +500,130 @@ export const GREETING_SCENARIOS: readonly GreetingScenario[] = [
   },
 ] as const;
 
-export function buildDemoSeedTasks(now: Date = new Date()): TaskCreate[] {
+export function buildDemoSeedTasks(
+  now: Date = new Date(),
+  tzOffsetMinutes?: number,
+): TaskCreate[] {
+  const nowMs = now.getTime();
+  const tz = tzOffsetMinutes ?? -now.getTimezoneOffset();
+  const offsetMin = (minutes: number) =>
+    formatUtcMsAsLocalIso(nowMs + minutes * 60_000, tz);
   const offsetHours = (hours: number) =>
-    new Date(now.getTime() + hours * 60 * 60 * 1000).toISOString();
+    formatUtcMsAsLocalIso(nowMs + hours * 3_600_000, tz);
+
+  const localNow = utcMsToLocalParts(nowMs, tz);
+  const tomorrow = addLocalDays(localNow, 1);
+  const tomorrowAt = (hour12: number, minute: number, period: 'AM' | 'PM') =>
+    buildLocalIso(
+      {
+        year: tomorrow.year,
+        month: tomorrow.month,
+        day: tomorrow.day,
+        hour12,
+        minute,
+        period,
+        second: 0,
+      },
+      tz,
+    );
 
   return [
+    // Exactly 2 heavily-snoozed overdue carousel tasks
     {
-      title: 'Stats assignment',
-      group_name: 'Assignments',
-      due_at: offsetHours(48),
+      title: 'Bring parcel inside from front door',
+      group_name: 'Chores',
+      due_at: offsetMin(-35),
       important: true,
       roast_level: 'brutal',
+      snooze_count: 4,
+      notes: 'Overdue by 35m — carousel lead card.',
+      first_nudge_minutes: 15,
+    },
+    {
+      title: 'Reply to landlord about lease',
+      group_name: 'People & Admin',
+      due_at: offsetHours(-2),
+      important: true,
+      roast_level: 'medium',
       snooze_count: 3,
-      notes: 'Dodged 3 times — carousel lead card.',
+      notes: 'Overdue by 2 hours.',
+      first_nudge_minutes: 30,
     },
-    {
-      title: 'Reply to landlord',
-      group_name: 'People & admin',
-      due_at: offsetHours(-52),
-      important: false,
-      roast_level: 'medium',
-      snooze_count: 2,
-      notes: 'Overdue by 2 days.',
-    },
-    {
-      title: 'Reply to Mia',
-      group_name: 'People & admin',
-      due_at: offsetHours(-28),
-      important: true,
-      roast_level: 'medium',
-      snooze_count: 2,
-    },
-    {
-      title: 'Week 11 lecture notes',
-      group_name: 'Assignments',
-      due_at: offsetHours(3.5),
-      important: false,
-      roast_level: 'medium',
-      snooze_count: 0,
-    },
-    {
-      title: 'Class test',
-      group_name: 'Assignments',
-      due_at: offsetHours(15),
-      important: true,
-      roast_level: 'medium',
-      snooze_count: 0,
-    },
+    // Group 1 — People & Admin (2 upcoming tasks, snooze_count: 0)
     {
       title: 'Call home',
-      group_name: 'People & admin',
-      due_at: offsetHours(3),
+      group_name: 'People & Admin',
+      due_at: offsetMin(90),
       important: false,
       roast_level: 'medium',
-      snooze_count: 1,
+      snooze_count: 0,
+      first_nudge_minutes: 15,
+    },
+    {
+      title: 'Renew transit card',
+      group_name: 'People & Admin',
+      due_at: tomorrowAt(10, 0, 'AM'),
+      important: false,
+      roast_level: 'medium',
+      snooze_count: 0,
+      first_nudge_minutes: 30,
+    },
+    // Group 2 — Chores (2 upcoming tasks, snooze_count: 0)
+    {
+      title: 'Put laundry on',
+      group_name: 'Chores',
+      due_at: offsetMin(50),
+      important: false,
+      roast_level: 'medium',
+      snooze_count: 0,
+      first_nudge_minutes: 15,
     },
     {
       title: 'Take bins out',
       group_name: 'Chores',
-      due_at: offsetHours(2),
+      due_at: tomorrowAt(7, 30, 'AM'),
       important: false,
       roast_level: 'medium',
-      snooze_count: 2,
+      snooze_count: 0,
+      first_nudge_minutes: 15,
+    },
+    // Group 3 — Assignments (2 upcoming tasks, snooze_count: 0)
+    {
+      title: 'Review lecture slides',
+      group_name: 'Assignments',
+      due_at: offsetMin(150),
+      important: true,
+      roast_level: 'medium',
+      snooze_count: 0,
+      first_nudge_minutes: 30,
     },
     {
-      title: 'Laundry',
-      group_name: 'Chores',
-      due_at: offsetHours(4.5),
+      title: 'Submit lab report draft',
+      group_name: 'Assignments',
+      due_at: tomorrowAt(5, 0, 'PM'),
+      important: true,
+      roast_level: 'medium',
+      snooze_count: 0,
+      first_nudge_minutes: 60,
+    },
+    // Group 4 — Personal (2 upcoming tasks, snooze_count: 0)
+    {
+      title: 'Take vitamin D',
+      group_name: 'Personal',
+      due_at: offsetMin(45),
       important: false,
       roast_level: 'gentle',
       snooze_count: 0,
+      first_nudge_minutes: 15,
+    },
+    {
+      title: 'Book dentist check-up',
+      group_name: 'Personal',
+      due_at: tomorrowAt(2, 0, 'PM'),
+      important: false,
+      roast_level: 'medium',
+      snooze_count: 0,
+      first_nudge_minutes: 30,
     },
   ];
 }

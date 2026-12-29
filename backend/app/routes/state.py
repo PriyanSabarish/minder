@@ -42,6 +42,14 @@ async def create_task(
     return store.create_task(payload)
 
 
+@router.post("/tasks/reset", response_model=list[TaskRecord])
+async def reset_demo_tasks(
+    store: SQLiteStore = Depends(get_store),
+) -> list[TaskRecord]:
+    """Reset tasks to live local-offset demo seed items anchored to current wall-clock time."""
+    return store.reset_demo_tasks()
+
+
 @router.get("/tasks/{task_id}", response_model=TaskRecord)
 async def get_task(
     task_id: str,

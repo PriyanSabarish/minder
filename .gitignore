@@ -1,6 +1,10 @@
 # Secrets
 .env
+.env.*
 backend/.env
+backend/.env.*
+!.env.example
+!backend/.env.example
 
 # Python / uv
 .venv/
@@ -14,8 +18,11 @@ frontend/dist/
 
 # Runtime artifacts
 backend/audio_cache/
+tts_cache/
+backend/data/*.db*
+backend/data/*.sqlite3*
 backend/*.db
 backend/*.sqlite3
 evals/output/
 *.wav
-*.mp3
+*.mp3backend/data/*.db*

@@ -1,0 +1,37 @@
+# Fly.io configuration for Minder (single-origin PWA + FastAPI + persistent SQLite)
+# If the app name is taken globally, update `app` before running `fly deploy`.
+
+app = "minder-roast"
+primary_region = "sin"
+
+[build]
+
+[env]
+  PORT = "8000"
+  DATABASE_PATH = "/data/minder.db"
+  TTS_CACHE_DIR = "/data/tts_cache"
+  ROAST_WRITER_TANGLISH_MODEL = "google/gemini-3.8-flash"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/health"
+
+[mounts]
+  source = "minder_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

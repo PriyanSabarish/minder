@@ -15,6 +15,7 @@ export const MAYURA_MODEL = 'mayura:v1' as const;
 
 export const BULBUL_MAX_CHARS = 500;
 export const WRITER_MAX_CHARS = 350;
+export const BRIEFING_MAX_CHARS = 320;
 export const MAYURA_MAX_CHARS = 1000;
 export const SAARAS_MAX_KEYTERMS = 50;
 export const SAARAS_MAX_DURATION_MS = 30_000;
@@ -269,13 +270,24 @@ export type BulbulRestSampleRate = 8000 | 16000 | 22050 | 24000 | 32000 | 44100 
 export type BulbulStreamSampleRate = 8000 | 16000 | 22050 | 24000;
 
 export type ExcuseBucket = 'not_okay' | 'busy' | 'too_much' | 'later';
-export type CarouselState = 'ask' | 'why' | 'later' | 'much' | 'busy' | 'gentle';
+export type CarouselState = 'ask' | 'why' | 'later' | 'much' | 'busy' | 'gentle' | 'muted';
 export type PrismRoutedState = 'gentle' | 'busy' | 'much' | 'later';
 export type ToneMode = 'gentle' | 'calm' | 'tease' | 'roast';
 export type RoastLevelName = 'gentle' | 'medium' | 'brutal';
 export type NumericRoastLevel = 0 | 1 | 2 | 3;
 export type VoicePackId = 'deadpan_en' | 'hinglish_drama' | 'tanglish_banter' | 'gentle_only';
 export type TaskStatus = 'open' | 'done' | 'paused';
+export type WriterSource = 'vercel' | 'sarvam' | 'fallback';
+export type WriterOp = 'roast' | 'briefing' | 'nudge' | 'gentle_closer' | 'step';
+
+export interface WriterTelemetryMeta {
+  op: WriterOp;
+  source: WriterSource;
+  model: string;
+  fallback_reason: string | null;
+  latency_ms?: number;
+  created_at: string;
+}
 
 export type SaarasMode = 'transcribe' | 'translate' | 'verbatim' | 'translit' | 'codemix';
 
@@ -475,8 +487,61 @@ export interface RoastRequest {
 
 export interface RoastResponse {
   script: string;
-  model: typeof CHAT_MODEL;
+  script_ui?: string;
+  model: string;
+  source?: WriterSource;
+  fallback_reason?: string | null;
   tone_mode: ToneMode;
+  lint: TagLintResult;
+  latency_ms: number;
+  usage: Record<string, number>;
+}
+
+export interface CarouselScriptPair {
+  tts: string;
+  ui: string;
+}
+
+export interface BriefingHabit {
+  name: string;
+  done: number;
+  target: number;
+}
+
+export interface BriefingCarouselTask {
+  id: string;
+  title: string;
+  snooze_count: number;
+  minutes_overdue: number;
+  group_name: string;
+  gentle_mode: boolean;
+}
+
+export interface BriefingRequest {
+  voice_pack: VoicePackId;
+  language_code: BulbulLanguageCode;
+  native_script: boolean;
+  local_hour: number;
+  done_today: number;
+  snoozes_today: number;
+  top_excuse?: string | null;
+  gentle_mode: boolean;
+  habits?: BriefingHabit[];
+  carousel_tasks: BriefingCarouselTask[];
+}
+
+export interface GreetingPair {
+  lead: string;
+  tail: string;
+}
+
+export interface BriefingResponse {
+  greetings: GreetingPair[];
+  spoken_briefing: string;
+  spoken_briefing_ui: string;
+  model: string;
+  source?: WriterSource;
+  fallback_reason?: string | null;
   lint: TagLintResult;
   latency_ms: number;
   usage: Record<string, number>;
@@ -495,6 +560,8 @@ export interface StepResponse {
   spoken_script: string;
   estimated_seconds: number;
   model: typeof CHAT_MODEL;
+  source?: WriterSource;
+  fallback_reason?: string | null;
   lint: TagLintResult;
   latency_ms: number;
 }
@@ -516,6 +583,38 @@ export interface ParseReminderResponse {
   nudge_count?: number | null;
   model: typeof CHAT_MODEL;
   latency_ms: number;
+}
+
+export type NudgeReplyAction = 'done' | 'reschedule' | 'excuse' | 'gentle' | 'unclear';
+
+export interface NudgeReplyRequest {
+  task_id: string;
+  transcript: string;
+  voice_pack: VoicePackId;
+  native_script?: boolean;
+  reference_iso: string;
+}
+
+export interface NudgeReplyResponse {
+  action: NudgeReplyAction;
+  verdict_label: string;
+  new_due_iso: string | null;
+  excuse_logged: string | null;
+  closer_text: string;
+  closer_ui: string;
+  show_helpline: boolean;
+  updated_task: TaskRecord | null;
+  model?: string;
+  source?: WriterSource;
+  fallback_reason?: string | null;
+}
+
+export interface MomBannerPayload {
+  taskId: string;
+  eyebrow: string;
+  title: string;
+  teaser: string;
+  tone?: 'reminder' | 'roast' | 'gentle';
 }
 
 // ---------------------------------------------------------------------------
@@ -579,6 +678,7 @@ export interface TaskCreate {
   roast_level?: RoastLevelName;
   snooze_count?: number;
   notes?: string | null;
+  first_nudge_minutes?: number | null;
 }
 
 export interface TaskUpdate {
@@ -593,6 +693,7 @@ export interface TaskUpdate {
   carousel_state?: CarouselState | null;
   smallest_step?: string | null;
   notes?: string | null;
+  first_nudge_minutes?: number | null;
 }
 
 export interface TaskRecord {
@@ -611,6 +712,9 @@ export interface TaskRecord {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+  last_pushed_at?: string | null;
+  push_count?: number;
+  first_nudge_minutes?: number | null;
 }
 
 export interface DeleteTaskResponse {
@@ -620,6 +724,7 @@ export interface DeleteTaskResponse {
 
 export interface OutcomeCreate {
   task_id: string;
+  task_title?: string | null;
   event_type: OutcomeEventType;
   excuse_text?: string | null;
   excuse_bucket?: ExcuseBucket | null;
@@ -631,8 +736,11 @@ export interface OutcomeCreate {
 
 export interface OutcomeRecord extends OutcomeCreate {
   id: string;
+  task_title?: string | null;
   gentle_mode: boolean;
   created_at: string;
+  note?: string | null;
+  rescheduled_to?: string | null;
 }
 
 export interface InsightsBucketConversion {
@@ -640,6 +748,18 @@ export interface InsightsBucketConversion {
   total_replies: number;
   acted_within_24h: number;
   conversion_rate: number;
+}
+
+export interface InsightsVoiceReplies {
+  done: number;
+  rescheduled: number;
+  excused: number;
+  gentle: number;
+}
+
+export interface InsightsMostDodgedTask {
+  title: string;
+  snooze_count: number;
 }
 
 export interface InsightsSummary {
@@ -652,6 +772,13 @@ export interface InsightsSummary {
   action_rate_24h: number;
   bucket_conversions: InsightsBucketConversion[];
   recent_events: OutcomeRecord[];
+  done_count?: number;
+  first_try_count?: number;
+  snooze_count?: number;
+  voice_replies?: InsightsVoiceReplies;
+  top_excuse?: string | null;
+  most_dodged_task?: InsightsMostDodgedTask | null;
+  gentle_active?: boolean;
 }
 
 export interface FeedbackCreate {
@@ -744,6 +871,7 @@ export interface VoiceSettings {
   autoSwapGentleSpeaker: boolean;
   defaultRoastLevel: RoastLevelName;
   streamingPreferred: boolean;
+  handsFreeReply: boolean;
 }
 
 export interface HabitRecord {
@@ -755,6 +883,14 @@ export interface HabitRecord {
 }
 
 export type PhoneView = 'today' | 'insights' | 'settings' | 'all' | 'group';
+
+export interface PendingAudioUnlock {
+  taskId: string;
+  clipId: string;
+  text: string;
+  toneMode: ToneMode;
+  gentle: boolean;
+}
 
 export interface KeyValueStorage {
   getItem(key: string): string | null;

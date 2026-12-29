@@ -56,6 +56,10 @@ def make_test_settings(tmp_path: Path) -> Settings:
     return Settings(
         sarvam_api_key="test-key-never-called-live",
         sarvam_base_url="https://api.sarvam.ai",
+        ai_gateway_api_key="",
+        ai_gateway_base_url="https://ai-gateway.vercel.sh/v1",
+        roast_writer_model="anthropic/claude-sonnet-5",
+        roast_writer_tanglish_model="",
         bulbul_timeout_seconds=90.0,
         prism_timeout_seconds=60.0,
         chat_timeout_seconds=60.0,
@@ -64,6 +68,8 @@ def make_test_settings(tmp_path: Path) -> Settings:
         audio_cache_dir=tmp_path / "audio_cache",
         sqlite_db_path=tmp_path / "test.db",
         frontend_dist_dir=tmp_path / "nonexistent_dist",
+        vapid_public_key="",
+        vapid_private_key="",
     )
 
 
@@ -684,7 +690,7 @@ def test_parse_reminder_nudge_fields_clamping_and_omission(tmp_path: Path) -> No
     d_ok = r_ok.json()
     assert d_ok["title"] == "Give air pump to Vasanth"
     assert d_ok["due_at"] == "2026-12-26T18:00:00+11:00"
-    assert d_ok["group_name"] == "People & admin"
+    assert d_ok["group_name"] == "People & Admin"
     assert d_ok["important"] is True
     assert d_ok["roast_level"] == "brutal"
     assert d_ok["first_nudge_minutes"] == 60
@@ -836,8 +842,9 @@ def test_writer_prompt_isolation_prevents_cross_script_leakage(tmp_path: Path) -
     assert tamil_re.search(ta_native_prompt)
     assert not devanagari_re.search(ta_native_prompt)
 
-    # tanglish_banter (native_script=False): Romanized only, zero Tamil/Devanagari
-    ta_roman_prompt = _capture_system_prompt(
+    # tanglish_banter (native_script=False): dual-track ALWAYS keeps native Tamil for Bulbul audio
+    # and instructs Romanized Tanglish for UI, with zero Devanagari leakage
+    ta_dual_prompt = _capture_system_prompt(
         {
             "task": "Take bins out",
             "snooze_count": 2,
@@ -848,8 +855,9 @@ def test_writer_prompt_isolation_prevents_cross_script_leakage(tmp_path: Path) -
             "native_script": False,
         }
     )
-    assert not tamil_re.search(ta_roman_prompt)
-    assert not devanagari_re.search(ta_roman_prompt)
+    assert tamil_re.search(ta_dual_prompt)
+    assert "script_ui" in ta_dual_prompt
+    assert not devanagari_re.search(ta_dual_prompt)
 
 
 def test_writer_gentle_mode_omits_snooze_and_strips_residual_tags(tmp_path: Path) -> None:
@@ -1434,7 +1442,7 @@ def test_writer_intonation_choreography_and_gentle_omission(tmp_path: Path) -> N
     assert "WRITE FOR THE EAR (INTONATION CHOREOGRAPHY)" in ta_tease
     assert "ஆ?, ல?, தானே?, பாரு" in ta_tease
 
-    # Hinglish native Snooze 3 brutal: intonation choreography + Hindi pitch particles + mid-line pivot
+    # Hinglish native Snooze 3 brutal: intonation choreography + Hindi pitch particles + optional tags
     hi_brutal = _sys_prompt(
         RoastRequest(
             task="Submit practice mock test",
@@ -1448,7 +1456,8 @@ def test_writer_intonation_choreography_and_gentle_omission(tmp_path: Path) -> N
     )
     assert "WRITE FOR THE EAR (INTONATION CHOREOGRAPHY)" in hi_brutal
     assert "ना?, यार, अरे, भाई" in hi_brutal
-    assert "mid-line closing tags" in hi_brutal
+    assert "0–1 max" in hi_brutal
+    assert "Swiggy" not in hi_brutal
 
     # Snooze 4+ cold_resignation: keeps flat quiet cadence (no <angry> pitch pivot recommendation)
     cold_prompt = _sys_prompt(
@@ -1464,7 +1473,7 @@ def test_writer_intonation_choreography_and_gentle_omission(tmp_path: Path) -> N
     )
     assert "WRITE FOR THE EAR (INTONATION CHOREOGRAPHY)" in cold_prompt
     assert "Snooze 4+ cold resignation" in cold_prompt
-    assert "mid-line closing tags" not in cold_prompt
+    assert "FORBID <angry>, <shout>, and [LAUGH]" in cold_prompt
 
     # Gentle mode completely omits intonation choreography & pitch particles
     gentle_prompt = _sys_prompt(
@@ -1592,6 +1601,7 @@ def test_task_priority_ordering_all_five_tiers() -> None:
         due_delta_hours: float | None = None,
         snooze_count: int = 0,
         status: str = "open",
+        carousel_state: str = "ask",
     ) -> TaskRecord:
         due = to_iso(now + timedelta(hours=due_delta_hours)) if due_delta_hours is not None else None
         return TaskRecord(
@@ -1604,7 +1614,7 @@ def test_task_priority_ordering_all_five_tiers() -> None:
             snooze_count=snooze_count,
             status=status,  # type: ignore[arg-type]
             gentle_mode=False,
-            carousel_state="ask",
+            carousel_state=carousel_state,  # type: ignore[arg-type]
             created_at=to_iso(now),
             updated_at=to_iso(now),
         )
@@ -1613,24 +1623,28 @@ def test_task_priority_ordering_all_five_tiers() -> None:
         _task("done_task", important=True, due_delta_hours=-5, snooze_count=4, status="done"),
         _task("tier4_untouched", important=False, due_delta_hours=48, snooze_count=0),
         _task("tier4_snoozed", important=False, due_delta_hours=48, snooze_count=1),
+        _task("tier4_rescheduled_3x", important=False, due_delta_hours=30, snooze_count=3),
         _task("tier3_soon", important=False, due_delta_hours=6, snooze_count=0),
+        _task("tier3_muted_overdue", important=False, due_delta_hours=-1, snooze_count=3, carousel_state="muted"),
         _task("tier2_imp_later", important=True, due_delta_hours=72, snooze_count=0),
         _task("tier1_imp_24h_later", important=True, due_delta_hours=12, snooze_count=0),
         _task("tier1_imp_24h_soon_untouched", important=True, due_delta_hours=4, snooze_count=0),
         _task("tier1_imp_24h_soon_snoozed", important=True, due_delta_hours=4, snooze_count=2),
         _task("tier0_overdue", important=False, due_delta_hours=-2, snooze_count=1),
-        _task("tier0_dodged_3x", important=False, due_delta_hours=30, snooze_count=3),
+        _task("tier0_overdue_3x", important=False, due_delta_hours=-1, snooze_count=3),
     ]
 
     ordered_ids = [t.id for t in sort_tasks_by_priority(tasks, now=now)]
     assert ordered_ids == [
-        "tier0_dodged_3x",
+        "tier0_overdue_3x",
         "tier0_overdue",
         "tier1_imp_24h_soon_snoozed",
         "tier1_imp_24h_soon_untouched",
         "tier1_imp_24h_later",
         "tier2_imp_later",
+        "tier3_muted_overdue",
         "tier3_soon",
+        "tier4_rescheduled_3x",
         "tier4_snoozed",
         "tier4_untouched",
         "done_task",
@@ -2023,5 +2037,2912 @@ def test_store_paused_ordering_and_insights_no_double_credit(tmp_path: Path) -> 
     by_bucket = {b.bucket: b for b in insights.bucket_conversions}
     assert by_bucket["too_much"].acted_within_24h == 1
     assert by_bucket["later"].acted_within_24h == 0
+
+
+# ---------------------------------------------------------------------------
+# 9. iOS PWA Web Push, VAPID Keys, Persistent Scheduler & Static PWA Tests
+# ---------------------------------------------------------------------------
+
+
+def test_generate_vapid_script_outputs_safari_compatible_p256_keys() -> None:
+    from cryptography.hazmat.primitives import serialization
+    from py_vapid import Vapid, b64urldecode
+
+    from scripts.generate_vapid import format_env_lines, generate_vapid_keypair
+
+    public_key, private_key, claims_sub = generate_vapid_keypair()
+    assert claims_sub == "mailto:minder@local.dev"
+    assert "=" not in public_key
+    assert "=" not in private_key
+
+    # Private key must load cleanly via py_vapid.Vapid.from_string(...)
+    loaded = Vapid.from_string(private_key)
+    derived_pub = loaded.public_key.public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint,
+    )
+
+    # Public key must decode to a 65-byte uncompressed P-256 point starting with 0x04
+    decoded_pub = b64urldecode(public_key.encode("ascii"))
+    assert len(decoded_pub) == 65
+    assert decoded_pub[0] == 0x04
+    assert decoded_pub == derived_pub
+
+    env_text = format_env_lines(public_key, private_key, claims_sub)
+    assert f"VAPID_PUBLIC_KEY={public_key}" in env_text
+    assert f"VAPID_PRIVATE_KEY={private_key}" in env_text
+    assert f"VAPID_CLAIMS_SUB={claims_sub}" in env_text
+
+
+def test_push_routes_subscribe_pending_nudge_chase_and_test_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import get_settings as dep_get_settings
+    from scripts.generate_vapid import generate_vapid_keypair
+
+    # 1. Missing VAPID keys degrade gracefully without crashing startup
+    disabled_settings = make_test_settings(tmp_path)
+    store = SQLiteStore(disabled_settings.sqlite_db_path)
+    app_disabled = create_app(disabled_settings, enable_scheduler=False)
+    app_disabled.dependency_overrides[dep_get_settings] = lambda: disabled_settings
+    app_disabled.dependency_overrides[get_store] = lambda: store
+
+    with TestClient(app_disabled) as client_disabled:
+        r_cfg = client_disabled.get("/api/push/vapid-public-key")
+        assert r_cfg.status_code == 200
+        assert r_cfg.json() == {
+            "public_key": None,
+            "enabled": False,
+            "demo_chase_enabled": False,
+            "subscription_count": 0,
+        }
+
+    # 2. Configured VAPID keys
+    pub, priv, sub_claim = generate_vapid_keypair()
+    enabled_settings = Settings(
+        sarvam_api_key="test-key",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "push_routes.db",
+        frontend_dist_dir=tmp_path / "nonexistent_dist",
+        vapid_public_key=pub,
+        vapid_private_key=priv,
+        vapid_claims_sub=sub_claim,
+    )
+    push_store = SQLiteStore(enabled_settings.sqlite_db_path)
+    app = create_app(enabled_settings, enable_scheduler=False)
+    app.dependency_overrides[dep_get_settings] = lambda: enabled_settings
+    app.dependency_overrides[get_store] = lambda: push_store
+
+    with TestClient(app) as client:
+        # Test push rejected clearly when subscription_count == 0
+        r_no_sub = client.post("/api/push/test", json={"delay_seconds": 0})
+        assert r_no_sub.status_code == 400
+        assert "No active push subscriptions" in r_no_sub.json()["detail"]
+
+        # Subscribe & upsert same endpoint
+        sub_payload = {
+            "endpoint": "https://web.push.apple.com/Q_test_endpoint_1",
+            "keys": {"p256dh": "p256dh_v1", "auth": "auth_v1"},
+            "user_agent": "iPhone Safari PWA",
+        }
+        assert client.post("/api/push/subscribe", json=sub_payload).json() == {"ok": True}
+        assert len(push_store.list_push_subscriptions()) == 1
+
+        sub_payload_v2 = {
+            "endpoint": "https://web.push.apple.com/Q_test_endpoint_1",
+            "keys": {"p256dh": "p256dh_v2", "auth": "auth_v2"},
+            "user_agent": "iPhone Safari PWA v2",
+        }
+        assert client.post("/api/push/subscribe", json=sub_payload_v2).json() == {"ok": True}
+        subs = push_store.list_push_subscriptions()
+        assert len(subs) == 1
+        assert subs[0].p256dh == "p256dh_v2"
+        assert subs[0].auth == "auth_v2"
+
+        # Chase mode toggle persists
+        r_chase = client.post("/api/push/chase-mode", json={"enabled": True})
+        assert r_chase.status_code == 200
+        assert r_chase.json() == {"ok": True, "demo_chase_enabled": True}
+
+        r_key = client.get("/api/push/vapid-public-key")
+        assert r_key.status_code == 200
+        assert r_key.json() == {
+            "public_key": pub,
+            "enabled": True,
+            "demo_chase_enabled": True,
+            "subscription_count": 1,
+        }
+
+        # Pending nudge fresh vs stale (> 30m) vs ack
+        push_store.set_pending_nudge("task_abc")
+        r_pending = client.get("/api/push/pending-nudge")
+        assert r_pending.status_code == 200
+        assert r_pending.json()["task_id"] == "task_abc"
+        assert r_pending.json()["created_at"] is not None
+
+        assert client.post("/api/push/pending-nudge/ack").json() == {"ok": True}
+        assert client.get("/api/push/pending-nudge").json() == {
+            "task_id": None,
+            "created_at": None,
+        }
+
+        stale_ts = to_iso(datetime.now(timezone.utc) - timedelta(minutes=35))
+        push_store.set_pending_nudge("task_stale", now_iso=stale_ts)
+        assert client.get("/api/push/pending-nudge").json() == {
+            "task_id": None,
+            "created_at": None,
+        }
+
+        # Delayed test push does NOT stamp pending_nudge before delay fires
+        sent_calls: list[dict[str, Any]] = []
+
+        def fake_webpush(**kwargs: Any) -> None:
+            sent_calls.append(kwargs)
+
+        monkeypatch.setattr("app.services.push_scheduler.webpush", fake_webpush)
+        created_task = push_store.create_task(
+            TaskCreate(title="Submit DBMS lab", group_name="Assignments", snooze_count=3)
+        )
+        r_delayed = client.post(
+            "/api/push/test",
+            json={"task_id": created_task.id, "delay_seconds": 1},
+        )
+        assert r_delayed.status_code == 200
+        assert r_delayed.json()["scheduled"] is True
+        # Immediately after scheduling (during sleep), pending_nudge must still be empty
+        assert client.get("/api/push/pending-nudge").json()["task_id"] is None
+
+        # Delete subscription
+        r_del = client.request(
+            "DELETE",
+            "/api/push/subscribe",
+            json={"endpoint": "https://web.push.apple.com/Q_test_endpoint_1"},
+        )
+        assert r_del.status_code == 200
+        assert r_del.json() == {"ok": True}
+        assert push_store.list_push_subscriptions() == []
+
+
+def test_send_push_to_all_auto_prunes_410_gone_subscription(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pywebpush import WebPushException
+
+    from app.services.push_scheduler import send_push_to_all
+    from scripts.generate_vapid import generate_vapid_keypair
+
+    pub, priv, sub_claim = generate_vapid_keypair()
+    settings = Settings(
+        sarvam_api_key="test-key",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "prune.db",
+        frontend_dist_dir=tmp_path / "nonexistent_dist",
+        vapid_public_key=pub,
+        vapid_private_key=priv,
+        vapid_claims_sub=sub_claim,
+    )
+    store = SQLiteStore(settings.sqlite_db_path)
+    store.upsert_push_subscription(
+        endpoint="https://push.example/valid",
+        p256dh="k_valid",
+        auth="a_valid",
+    )
+    store.upsert_push_subscription(
+        endpoint="https://push.example/expired-410",
+        p256dh="k_gone",
+        auth="a_gone",
+    )
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def fake_webpush(**kwargs: Any) -> None:
+        endpoint = kwargs["subscription_info"]["endpoint"]
+        if endpoint.endswith("/expired-410"):
+            raise WebPushException(
+                "410 Gone",
+                response=SimpleNamespace(status_code=410),
+            )
+        captured_payloads.append(json.loads(kwargs["data"]))
+
+    monkeypatch.setattr("app.services.push_scheduler.webpush", fake_webpush)
+
+    result = asyncio.run(
+        send_push_to_all(
+            title="Minder · 3rd snooze",
+            body="DBMS lab is still open.",
+            task_id="task_99",
+            badge_count=2,
+            url="/?nudge=task_99",
+            store=store,
+            settings=settings,
+        )
+    )
+
+    assert result.sent == 1
+    assert result.pruned == 1
+    assert result.failed == 0
+    assert len(captured_payloads) == 1
+    assert captured_payloads[0] == {
+        "title": "Minder · 3rd snooze",
+        "body": "DBMS lab is still open.",
+        "task_id": "task_99",
+        "badge_count": 2,
+        "url": "/?nudge=task_99",
+    }
+
+    # Pending nudge stamped & 410 endpoint auto-pruned
+    pending_id, _ = store.get_pending_nudge()
+    assert pending_id == "task_99"
+    remaining = store.list_push_subscriptions()
+    assert len(remaining) == 1
+    assert remaining[0].endpoint == "https://push.example/valid"
+    assert remaining[0].last_success_at is not None
+
+
+def test_push_scheduler_eligibility_timezone_safety_and_gentle_invariant(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    from app.services.push_scheduler import (
+        build_push_copy,
+        is_task_eligible_for_push,
+        run_scheduler_tick,
+    )
+    from scripts.generate_vapid import generate_vapid_keypair
+
+    # Verify safe PRAGMA table_info + ALTER TABLE migration on a legacy tasks table
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            group_name TEXT NOT NULL,
+            due_at TEXT,
+            important INTEGER NOT NULL DEFAULT 0,
+            roast_level TEXT NOT NULL DEFAULT 'medium',
+            snooze_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'open',
+            gentle_mode INTEGER NOT NULL DEFAULT 0,
+            carousel_state TEXT NOT NULL DEFAULT 'ask',
+            smallest_step TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = SQLiteStore(legacy_db)
+    pub, priv, sub_claim = generate_vapid_keypair()
+    settings = Settings(
+        sarvam_api_key="test-key",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=legacy_db,
+        frontend_dist_dir=tmp_path / "nonexistent_dist",
+        vapid_public_key=pub,
+        vapid_private_key=priv,
+        vapid_claims_sub=sub_claim,
+    )
+    store.upsert_push_subscription(
+        endpoint="https://push.example/iphone",
+        p256dh="k1",
+        auth="a1",
+    )
+
+    now_utc = datetime(2026, 12, 28, 10, 0, 0, tzinfo=timezone.utc)
+
+    # 1. Overdue open task with non-UTC offset (+05:30 = 09:30 UTC, overdue by 30m)
+    #    Raw ISO string "2026-12-28T15:00:00+05:30" > "2026-12-28T10:00:00Z" lexicographically,
+    #    so only UTC-aware datetime comparison detects it as overdue!
+    overdue_tz_task = store.create_task(
+        TaskCreate(
+            title="Call landlord",
+            group_name="People & admin",
+            due_at="2026-12-28T15:00:00+05:30",
+            snooze_count=3,
+        )
+    )
+
+    # 2. Completed overdue task (must be skipped)
+    done_task = store.create_task(
+        TaskCreate(
+            title="Completed report",
+            group_name="Assignments",
+            due_at=to_iso(now_utc - timedelta(hours=2)),
+            snooze_count=4,
+        )
+    )
+    store.update_task(done_task.id, TaskUpdate(status="done"))
+
+    # 3. Gentle-mode overdue task (must never emit roast copy & must not repeat-chase)
+    gentle_task = store.create_task(
+        TaskCreate(
+            title="Study for finals",
+            group_name="Assignments",
+            due_at=to_iso(now_utc - timedelta(hours=1)),
+            roast_level="gentle",
+            snooze_count=3,
+        )
+    )
+    gentle_task = store.update_task(gentle_task.id, TaskUpdate(gentle_mode=True))
+    assert gentle_task is not None
+
+    # 4. Future open task with 0 snoozes (must be skipped)
+    future_task = store.create_task(
+        TaskCreate(
+            title="Future grocery run",
+            group_name="Chores",
+            due_at=to_iso(now_utc + timedelta(hours=4)),
+            snooze_count=0,
+        )
+    )
+
+    # Verify Gentle copy safety invariant
+    g_title, g_body = build_push_copy(gentle_task)
+    assert len(g_body) <= 90
+    assert "Gentle" in g_title
+    lowered = f"{g_title} {g_body}".lower()
+    for forbidden in ("roast", "excuse", "snooze", "staring", "defend"):
+        assert forbidden not in lowered
+
+    assert is_task_eligible_for_push(overdue_tz_task, now=now_utc, demo_chase_enabled=False) is True
+    assert is_task_eligible_for_push(store.get_task(done_task.id), now=now_utc, demo_chase_enabled=False) is False  # type: ignore[arg-type]
+    assert is_task_eligible_for_push(gentle_task, now=now_utc, demo_chase_enabled=False) is True
+    assert is_task_eligible_for_push(future_task, now=now_utc, demo_chase_enabled=False) is False
+
+    # Run scheduler tick with mocked webpush
+    dispatched: list[dict[str, Any]] = []
+
+    def fake_webpush(**kwargs: Any) -> None:
+        dispatched.append(json.loads(kwargs["data"]))
+
+    monkeypatch.setattr("app.services.push_scheduler.webpush", fake_webpush)
+    pushed_count = asyncio.run(run_scheduler_tick(store, settings, now=now_utc))
+    assert pushed_count == 2  # overdue_tz_task + initial gentle check-in
+    pushed_ids = {p["task_id"] for p in dispatched}
+    assert pushed_ids == {overdue_tz_task.id, gentle_task.id}
+
+    # Enable demo chase (30s repeat) and advance 35s:
+    # - overdue_tz_task SHOULD fire again
+    # - gentle_task MUST NOT be repeat-chased
+    store.set_demo_chase_enabled(True)
+    dispatched.clear()
+    pushed_again = asyncio.run(
+        run_scheduler_tick(store, settings, now=now_utc + timedelta(seconds=35))
+    )
+    assert pushed_again == 1
+    assert [p["task_id"] for p in dispatched] == [overdue_tz_task.id]
+
+    # Verify demo chase cap of 5 pushes per task
+    refreshed = store.get_task(overdue_tz_task.id)
+    assert refreshed is not None
+    assert refreshed.push_count == 2
+    capped = refreshed.model_copy(update={"push_count": 5})
+    assert (
+        is_task_eligible_for_push(
+            capped,
+            now=now_utc + timedelta(minutes=2),
+            demo_chase_enabled=True,
+        )
+        is False
+    )
+
+
+def test_static_pwa_assets_served_directly_with_headers(tmp_path: Path) -> None:
+    from scripts.generate_icons import render_icon_png
+
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>Minder SPA</body></html>", encoding="utf-8")
+    (dist_dir / "manifest.json").write_text('{"name":"Minder","display":"standalone"}', encoding="utf-8")
+    (dist_dir / "sw.js").write_text("self.addEventListener('push', () => {});", encoding="utf-8")
+    (dist_dir / "icon-192.png").write_bytes(render_icon_png(32))
+    (dist_dir / "icon-512.png").write_bytes(render_icon_png(32))
+    (dist_dir / "apple-touch-icon.png").write_bytes(render_icon_png(32, full_bleed=True))
+
+    settings = Settings(
+        sarvam_api_key="test-key",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "pwa_static.db",
+        frontend_dist_dir=dist_dir,
+    )
+    app = create_app(settings, enable_scheduler=False)
+    client = TestClient(app)
+
+    r_sw = client.get("/sw.js")
+    assert r_sw.status_code == 200
+    assert "javascript" in r_sw.headers["content-type"]
+    assert "no-cache" in r_sw.headers["cache-control"]
+    assert "addEventListener('push'" in r_sw.text
+
+    r_manifest = client.get("/manifest.json")
+    assert r_manifest.status_code == 200
+    assert "manifest+json" in r_manifest.headers["content-type"]
+    assert r_manifest.json()["name"] == "Minder"
+
+    for icon_path in ("/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"):
+        r_icon = client.get(icon_path)
+        assert r_icon.status_code == 200
+        assert r_icon.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert "Minder SPA" not in r_icon.text
+
+
+# ---------------------------------------------------------------------------
+# 10. Hands-Free Living Card Reply (/api/nudge-reply & classify_and_reply_nudge)
+# ---------------------------------------------------------------------------
+
+
+def test_nudge_reply_noise_abstention_zero_llm_calls(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_db_path)
+    task = store.create_task(
+        TaskCreate(
+            title="Bring parcel inside",
+            group_name="Chores",
+            due_at="2026-12-28T19:00:00+11:00",
+            snooze_count=3,
+        )
+    )
+    fake_prism = FakePrismSDKClient(
+        response=make_prism_response(
+            distress_noul=0.05,
+            choice="later",
+            confidence=0.8,
+            probs={"not_okay": 0.05, "busy": 0.1, "too_much": 0.1, "later": 0.75},
+            readiness_score=2.0,
+        )
+    )
+    fake_chat = FakeChatSDKClient(content='{"action":"done","closer_text":"Done."}')
+    app = create_app(settings, enable_scheduler=False)
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_prism_service] = lambda: PrismService(settings, client=fake_prism)
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(settings, client=fake_chat)
+    client = TestClient(app)
+
+    for noisy in ("", "   ", "...", "a"):
+        resp = client.post(
+            "/api/nudge-reply",
+            json={
+                "task_id": task.id,
+                "transcript": noisy,
+                "voice_pack": "deadpan_en",
+                "native_script": True,
+                "reference_iso": "2026-12-28T19:45:00+11:00",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["action"] == "unclear"
+        assert body["closer_text"] == ""
+        assert body["show_helpline"] is False
+
+    # Zero Prism or 105B calls and zero task mutation
+    assert len(fake_prism.calls) == 0
+    assert len(fake_chat.calls) == 0
+    untouched = store.get_task(task.id)
+    assert untouched is not None
+    assert untouched.status == "open"
+    assert untouched.snooze_count == 3
+    assert untouched.gentle_mode is False
+
+
+def test_nudge_reply_prism_distress_override_and_105b_gentle_parity(
+    tmp_path: Path,
+) -> None:
+    settings = make_test_settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_db_path)
+
+    # Case A: Prism distress override forces gentle, show_helpline=True, tag-free closer, gentle_mode=True
+    task_a = store.create_task(
+        TaskCreate(title="Stats assignment", group_name="Assignments", snooze_count=3)
+    )
+    distress_prism = FakePrismSDKClient(
+        response=make_prism_response(
+            distress_noul=0.62,
+            choice="not_okay",
+            confidence=0.88,
+            probs={"not_okay": 0.78, "busy": 0.08, "too_much": 0.09, "later": 0.05},
+            readiness_score=2.5,
+        )
+    )
+    # Even if 105B tries to sneak tags into the gentle closer, tags must be stripped
+    tagged_gentle_chat = FakeChatSDKClient(
+        content="<sad>Leave the assignment for tonight [SIGH]</sad> Rest up and breathe."
+    )
+    app_a = create_app(settings, enable_scheduler=False)
+    app_a.dependency_overrides[get_store] = lambda: store
+    app_a.dependency_overrides[get_prism_service] = lambda: PrismService(settings, client=distress_prism)
+    app_a.dependency_overrides[get_writer_service] = lambda: WriterService(settings, client=tagged_gentle_chat)
+    client_a = TestClient(app_a)
+
+    resp_a = client_a.post(
+        "/api/nudge-reply",
+        json={
+            "task_id": task_a.id,
+            "transcript": "Romba overwhelming ah irukku, I'm not okay today",
+            "voice_pack": "tanglish_banter",
+            "native_script": True,
+            "reference_iso": "2026-12-28T19:45:00+11:00",
+        },
+    )
+    assert resp_a.status_code == 200
+    data_a = resp_a.json()
+    assert data_a["action"] == "gentle"
+    assert data_a["show_helpline"] is True
+    assert "<" not in data_a["closer_text"] and "[" not in data_a["closer_text"]
+    assert len(data_a["closer_text"].split()) <= 14
+    assert data_a["updated_task"]["gentle_mode"] is True
+    assert store.get_task(task_a.id).gentle_mode is True  # type: ignore[union-attr]
+
+    # Case B: 105B classifies "gentle" even when Prism is below 0.35 -> identical Gentle parity
+    task_b = store.create_task(
+        TaskCreate(title="Call dentist", group_name="People & admin", snooze_count=2)
+    )
+    low_prism = FakePrismSDKClient(
+        response=make_prism_response(
+            distress_noul=0.10,
+            choice="busy",
+            confidence=0.60,
+            probs={"not_okay": 0.10, "busy": 0.50, "too_much": 0.25, "later": 0.15},
+            readiness_score=1.0,
+        )
+    )
+    chat_gentle_json = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "action": "gentle",
+                "new_due_iso": None,
+                "excuse_logged": None,
+                "closer_text": "<sad>Take tonight off [SIGH]</sad> Everything here can wait.",
+            }
+        )
+    )
+    app_b = create_app(settings, enable_scheduler=False)
+    app_b.dependency_overrides[get_store] = lambda: store
+    app_b.dependency_overrides[get_prism_service] = lambda: PrismService(settings, client=low_prism)
+    app_b.dependency_overrides[get_writer_service] = lambda: WriterService(settings, client=chat_gentle_json)
+    client_b = TestClient(app_b)
+
+    resp_b = client_b.post(
+        "/api/nudge-reply",
+        json={
+            "task_id": task_b.id,
+            "transcript": "I have a bad fever and cannot handle calls tonight",
+            "voice_pack": "deadpan_en",
+            "native_script": True,
+            "reference_iso": "2026-12-28T19:45:00+11:00",
+        },
+    )
+    assert resp_b.status_code == 200
+    data_b = resp_b.json()
+    assert data_b["action"] == "gentle"
+    assert data_b["show_helpline"] is True
+    assert "<" not in data_b["closer_text"] and "[" not in data_b["closer_text"]
+    assert store.get_task(task_b.id).gentle_mode is True  # type: ignore[union-attr]
+
+
+def test_nudge_reply_route_sqlite_mutations_done_reschedule_excuse(
+    tmp_path: Path,
+) -> None:
+    settings = make_test_settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_db_path)
+
+    calm_prism = FakePrismSDKClient(
+        response=make_prism_response(
+            distress_noul=0.04,
+            choice="later",
+            confidence=0.82,
+            probs={"not_okay": 0.04, "busy": 0.14, "too_much": 0.08, "later": 0.74},
+            readiness_score=2.2,
+        )
+    )
+
+    def build_client(chat_payload: dict[str, Any]) -> TestClient:
+        app = create_app(settings, enable_scheduler=False)
+        app.dependency_overrides[get_store] = lambda: store
+        app.dependency_overrides[get_prism_service] = lambda: PrismService(settings, client=calm_prism)
+        app.dependency_overrides[get_writer_service] = lambda: WriterService(
+            settings, client=FakeChatSDKClient(content=json.dumps(chat_payload))
+        )
+        return TestClient(app)
+
+    # 1. action="done"
+    t_done = store.create_task(
+        TaskCreate(title="Bring parcel inside", group_name="Chores", snooze_count=3)
+    )
+    r_done = build_client(
+        {
+            "action": "done",
+            "new_due_iso": None,
+            "excuse_logged": None,
+            "closer_text": "Finally. Crossing it off before you change your mind.",
+        }
+    ).post(
+        "/api/nudge-reply",
+        json={
+            "task_id": t_done.id,
+            "transcript": "Done, just brought the parcel inside",
+            "voice_pack": "deadpan_en",
+            "native_script": True,
+            "reference_iso": "2026-12-28T19:45:00+11:00",
+        },
+    )
+    assert r_done.status_code == 200
+    d_done = r_done.json()
+    assert d_done["action"] == "done"
+    assert d_done["verdict_label"] == "✓ Marked done"
+    assert d_done["updated_task"]["status"] == "done"
+    assert store.get_task(t_done.id).status == "done"  # type: ignore[union-attr]
+
+    # 2. action="reschedule" (preserves +11:00 offset & updates due_at)
+    t_resched = store.create_task(
+        TaskCreate(title="Submit lab report", group_name="Assignments", snooze_count=2)
+    )
+    r_resched = build_client(
+        {
+            "action": "reschedule",
+            "new_due_iso": "2026-12-28T19:55:00+11:00",
+            "excuse_logged": "Busy right now",
+            "closer_text": "சரி, 7:55 PM க்கு மறுபடி ping பண்றேன்.",
+        }
+    ).post(
+        "/api/nudge-reply",
+        json={
+            "task_id": t_resched.id,
+            "transcript": "10 mins la panren bro, ippo konjam busy",
+            "voice_pack": "tanglish_banter",
+            "native_script": True,
+            "reference_iso": "2026-12-28T19:45:00+11:00",
+        },
+    )
+    assert r_resched.status_code == 200
+    d_resched = r_resched.json()
+    assert d_resched["action"] == "reschedule"
+    assert d_resched["new_due_iso"] == "2026-12-28T19:55:00+11:00"
+    assert "7:55 PM" in d_resched["verdict_label"]
+    assert store.get_task(t_resched.id).due_at == "2026-12-28T19:55:00+11:00"  # type: ignore[union-attr]
+
+    # 3. action="excuse" (snoozes +15m, increments snooze_count, logs Receipt Book)
+    t_excuse = store.create_task(
+        TaskCreate(title="Pay Wi-Fi bill", group_name="People & admin", snooze_count=2)
+    )
+    r_excuse = build_client(
+        {
+            "action": "excuse",
+            "new_due_iso": None,
+            "excuse_logged": "Stuck in traffic",
+            "closer_text": "ठीक है यार, traffic excuse note कर लिया।",
+        }
+    ).post(
+        "/api/nudge-reply",
+        json={
+            "task_id": t_excuse.id,
+            "transcript": "Abhi traffic mein hoon yaar, baad mein karta hoon",
+            "voice_pack": "hinglish_drama",
+            "native_script": True,
+            "reference_iso": "2026-12-28T19:45:00+11:00",
+        },
+    )
+    assert r_excuse.status_code == 200
+    d_excuse = r_excuse.json()
+    assert d_excuse["action"] == "excuse"
+    assert d_excuse["excuse_logged"] == "Stuck in traffic"
+    assert d_excuse["new_due_iso"] == "2026-12-28T20:00:00+11:00"
+    refreshed_exc = store.get_task(t_excuse.id)
+    assert refreshed_exc is not None
+    assert refreshed_exc.snooze_count == 3
+    assert refreshed_exc.due_at == "2026-12-28T20:00:00+11:00"
+    outcomes = store.list_outcomes(limit=10)
+    assert any(
+        o.task_id == t_excuse.id and o.event_type == "excuse_reply" and o.excuse_text == "Stuck in traffic"
+        for o in outcomes
+    )
+
+
+# ---------------------------------------------------------------------------
+# 11. Timezone-Aware due_at, first_nudge_minutes Early Push & Live Seed Tests
+# ---------------------------------------------------------------------------
+
+
+def test_tasks_persist_local_iso_first_nudge_minutes_and_early_push_eligibility(
+    tmp_path: Path,
+) -> None:
+    from app.services.push_scheduler import is_task_eligible_for_push
+    from app.services.store import build_live_seed_tasks, parse_iso
+
+    settings = make_test_settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_db_path)
+    app = create_app(settings, enable_scheduler=False)
+    app.dependency_overrides[get_store] = lambda: store
+    client = TestClient(app)
+
+    # 1. Exact timezone-aware due_at + first_nudge_minutes persisted via POST /api/tasks
+    due_aedt = "2026-12-29T00:20:00+11:00"
+    r_create = client.post(
+        "/api/tasks",
+        json={
+            "title": "Submit scholarship form",
+            "group_name": "Assignments",
+            "due_at": due_aedt,
+            "important": True,
+            "roast_level": "brutal",
+            "first_nudge_minutes": 30,
+        },
+    )
+    assert r_create.status_code == 201
+    created = TaskRecord.model_validate(r_create.json())
+    assert created.due_at == due_aedt
+    assert created.first_nudge_minutes == 30
+
+    # 2. Push scheduler honors first_nudge_minutes (30m before 00:20+11:00 == 23:50+11:00)
+    due_utc = parse_iso(due_aedt)
+    assert due_utc is not None
+    assert (
+        is_task_eligible_for_push(
+            created,
+            now=due_utc - timedelta(minutes=35),
+            demo_chase_enabled=False,
+        )
+        is False
+    )
+    assert (
+        is_task_eligible_for_push(
+            created,
+            now=due_utc - timedelta(minutes=25),
+            demo_chase_enabled=False,
+        )
+        is True
+    )
+
+    # Task without first_nudge_minutes waits until due_at
+    no_lead = created.model_copy(update={"first_nudge_minutes": None})
+    assert (
+        is_task_eligible_for_push(
+            no_lead,
+            now=due_utc - timedelta(minutes=5),
+            demo_chase_enabled=False,
+        )
+        is False
+    )
+    assert (
+        is_task_eligible_for_push(
+            no_lead,
+            now=due_utc + timedelta(minutes=1),
+            demo_chase_enabled=False,
+        )
+        is True
+    )
+
+    # 3. build_live_seed_tasks & POST /api/tasks/reset emit 2 overdue carousel + 4 upcoming groups (02 each)
+    ref_aedt = datetime(2026, 12, 29, 0, 25, 0, tzinfo=timezone(timedelta(hours=11)))
+    seeds = build_live_seed_tasks(now=ref_aedt)
+    assert len(seeds) == 10
+    assert all(s.due_at and "+11:00" in s.due_at for s in seeds)
+    overdue_seeds = [s for s in seeds if s.due_at and parse_iso(s.due_at) <= ref_aedt]  # type: ignore[operator]
+    upcoming_seeds = [s for s in seeds if s.due_at and parse_iso(s.due_at) > ref_aedt]  # type: ignore[operator]
+    assert len(overdue_seeds) == 2
+    assert len(upcoming_seeds) == 8
+    assert all(s.snooze_count == 0 for s in upcoming_seeds)
+
+    upcoming_by_group: dict[str, int] = {}
+    for s in upcoming_seeds:
+        upcoming_by_group[s.group_name] = upcoming_by_group.get(s.group_name, 0) + 1
+    assert upcoming_by_group == {
+        "People & Admin": 2,
+        "Chores": 2,
+        "Assignments": 2,
+        "Personal": 2,
+    }
+
+    r_reset = client.post("/api/tasks/reset")
+    assert r_reset.status_code == 200
+    reset_tasks = r_reset.json()
+    assert len(reset_tasks) == 10
+    assert all(t["due_at"] is not None for t in reset_tasks)
+    assert {t["group_name"] for t in reset_tasks} == {
+        "People & Admin",
+        "Chores",
+        "Assignments",
+        "Personal",
+    }
+
+
+def test_push_scheduler_zero_snooze_calm_copy_mute_and_boomerang_guard(
+    tmp_path: Path,
+) -> None:
+    from app.services.push_scheduler import (
+        build_push_copy,
+        is_task_eligible_for_push,
+    )
+
+    store = SQLiteStore(tmp_path / "push_guard.db")
+    now_utc = datetime(2026, 12, 29, 10, 0, 0, tzinfo=timezone.utc)
+
+    # 1. Brand-new snooze_count == 0 task triggers push at due_at - first_nudge_minutes
+    #    with calm "Minder · Reminder" copy (zero sarcasm / roast words)
+    fresh = store.create_task(
+        TaskCreate(
+            title="Take vitamin D",
+            group_name="Personal",
+            due_at=to_iso(now_utc + timedelta(minutes=15)),
+            snooze_count=0,
+            first_nudge_minutes=15,
+        )
+    )
+    assert (
+        is_task_eligible_for_push(
+            fresh,
+            now=now_utc - timedelta(minutes=1),
+            demo_chase_enabled=False,
+        )
+        is False
+    )
+    assert (
+        is_task_eligible_for_push(
+            fresh,
+            now=now_utc,
+            demo_chase_enabled=False,
+        )
+        is True
+    )
+    for pack in ("deadpan_en", "hinglish_drama", "tanglish_banter"):
+        title, body = build_push_copy(fresh, voice_pack=pack)
+        assert title == "Minder · Reminder"
+        assert len(body) <= 90
+        lowered = body.lower()
+        for forbidden in ("excuse", "staring", "defend", "snooze", "roast"):
+            assert forbidden not in lowered
+
+    # Escalates to roast copy only once snooze_count >= 1
+    snoozed_once = store.update_task(
+        fresh.id,
+        TaskUpdate(due_at=to_iso(now_utc - timedelta(minutes=1)), snooze_count=1),
+    )
+    assert snoozed_once is not None
+    esc_title, _esc_body = build_push_copy(snoozed_once, voice_pack="deadpan_en")
+    assert esc_title != "Minder · Reminder"
+
+    # 2. Boomerang guard: tapping +15m on a snoozed task with first_nudge_minutes=15 or 30
+    #    MUST NOT re-fire immediately; it waits until exact due_at.
+    for lead in (15, 30):
+        snoozed_15m = store.create_task(
+            TaskCreate(
+                title=f"Parcel lead {lead}",
+                group_name="Chores",
+                due_at=to_iso(now_utc + timedelta(minutes=15)),
+                snooze_count=4,
+                first_nudge_minutes=lead,
+            )
+        )
+        assert (
+            is_task_eligible_for_push(
+                snoozed_15m,
+                now=now_utc,
+                demo_chase_enabled=False,
+            )
+            is False
+        )
+        assert (
+            is_task_eligible_for_push(
+                snoozed_15m,
+                now=now_utc + timedelta(minutes=14),
+                demo_chase_enabled=False,
+            )
+            is False
+        )
+        assert (
+            is_task_eligible_for_push(
+                snoozed_15m,
+                now=now_utc + timedelta(minutes=15),
+                demo_chase_enabled=False,
+            )
+            is True
+        )
+
+    # 3. Muted overdue task is suppressed from push notifications even when due_at < now
+    muted_overdue = store.create_task(
+        TaskCreate(
+            title="Muted overdue errand",
+            group_name="Chores",
+            due_at=to_iso(now_utc - timedelta(minutes=20)),
+            snooze_count=4,
+            first_nudge_minutes=15,
+        )
+    )
+    muted_overdue = store.update_task(
+        muted_overdue.id, TaskUpdate(carousel_state="muted")
+    )
+    assert muted_overdue is not None
+    assert muted_overdue.carousel_state == "muted"
+    assert (
+        is_task_eligible_for_push(
+            muted_overdue,
+            now=now_utc,
+            demo_chase_enabled=False,
+        )
+        is False
+    )
+
+
+def test_copy_hygiene_collapses_repeated_ellipses_upstream() -> None:
+    from app.services.bulbul import _sanitize_bulbul_text
+    from app.services.writer import WriterService, _strip_all_tags
+
+    assert _sanitize_bulbul_text("Still waiting... ... open it") == "Still waiting... open it"
+    assert _sanitize_bulbul_text("Three snoozes.... done?") == "Three snoozes... done?"
+    assert _strip_all_tags("<sad>Still waiting... [SIGH] ... maybe tomorrow.</sad>") == (
+        "Still waiting... maybe tomorrow."
+    )
+    finalized, lint = WriterService._finalize_script(
+        "Still waiting... ... maybe now.",
+        "Fallback line.",
+    )
+    assert finalized == "Still waiting... maybe now."
+    assert lint.valid is True
+
+
+# ---------------------------------------------------------------------------
+# 12. Vercel AI Gateway Roast Routing, Fallback, Scope Isolation & Safety
+# ---------------------------------------------------------------------------
+
+
+def test_roast_routes_to_vercel_gateway_with_tanglish_override_and_error_translation(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from app.schemas import RoastRequest
+
+    captured_requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+    next_response: dict[str, Any] = {
+        "status": 200,
+        "headers": {},
+        "json": {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": "Three snoozes on the parcel... ... it's basically living on the porch.",
+                    },
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 92,
+                "completion_tokens": 18,
+                "total_tokens": 110,
+            },
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append((str(request.url), dict(request.headers), body))
+        return httpx.Response(
+            status_code=next_response["status"],
+            headers=next_response["headers"],
+            json=next_response["json"],
+        )
+
+    def make_http_client() -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    settings = Settings(
+        sarvam_api_key="test-sarvam-key",
+        ai_gateway_api_key="vg_test_secret_key",
+        ai_gateway_base_url="https://ai-gateway.vercel.sh/v1",
+        roast_writer_model="anthropic/claude-sonnet-5",
+        roast_writer_tanglish_model="google/gemini-3.8-flash",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "gateway.db",
+        frontend_dist_dir=tmp_path / "nonexistent_dist",
+    )
+    assert settings.roast_writer_configured is True
+
+    fake_sarvam = FakeChatSDKClient(content="Should not be called for roast")
+    writer = WriterService(
+        settings,
+        client=fake_sarvam,
+        http_client_factory=make_http_client,
+    )
+
+    caplog.set_level(logging.INFO, logger="app.services.writer")
+
+    # 1. English roast routes to Vercel AI Gateway with default roast_writer_model,
+    #    Bearer auth, max_tokens >= 600 (800), temperature ONLY (no top_p, no reasoning_effort),
+    #    usage parsing, ellipsis collapse, and INFO telemetry log
+    en_res = asyncio.run(
+        writer.generate_roast(
+            RoastRequest(
+                task="Bring parcel inside from front door",
+                snooze_count=3,
+                tone_mode="roast",
+                roast_level=2,
+                voice_pack="deadpan_en",
+                language_code="en-IN",
+            )
+        )
+    )
+    assert len(fake_sarvam.calls) == 0
+    assert len(captured_requests) == 1
+    url, headers, payload = captured_requests[0]
+    assert url == "https://ai-gateway.vercel.sh/v1/chat/completions"
+    assert headers["authorization"] == "Bearer vg_test_secret_key"
+    assert payload["model"] == "anthropic/claude-sonnet-5"
+    assert payload["max_tokens"] == 800
+    assert "temperature" in payload
+    assert "top_p" not in payload
+    assert "reasoning_effort" not in payload
+    assert en_res.model == "anthropic/claude-sonnet-5"
+    assert en_res.usage == {
+        "prompt_tokens": 92,
+        "completion_tokens": 18,
+        "total_tokens": 110,
+    }
+    assert "... ..." not in en_res.script
+    assert "..." in en_res.script
+    assert any(
+        rec.levelno == logging.INFO
+        and "vercel_roast" in rec.message
+        and "model=anthropic/claude-sonnet-5" in rec.message
+        and "finish_reason=stop" in rec.message
+        and "fallback_used=False" in rec.message
+        for rec in caplog.records
+    )
+
+    # 2. Tanglish roast switches to google/gemini-3.8-flash with reasoning_effort="minimal"
+    #    (no top_p), max_tokens=1000 (dual-track JSON), handles plain-text resiliently, and
+    #    guarantees zero Tamil Unicode in script_ui
+    tamil_line = "Front door ல இருக்க parcel மூணு snooze ஆச்சு, உள்ள எடுத்து வச்சுடு பாரு."
+    next_response["json"] = {
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": tamil_line},
+            }
+        ],
+        "usage": {"prompt_tokens": 115, "completion_tokens": 64, "total_tokens": 179},
+    }
+    ta_res = asyncio.run(
+        writer.generate_roast(
+            RoastRequest(
+                task="Bring parcel inside from front door",
+                snooze_count=3,
+                tone_mode="roast",
+                roast_level=2,
+                voice_pack="tanglish_banter",
+                language_code="ta-IN",
+                native_script=True,
+            )
+        )
+    )
+    ta_payload = captured_requests[1][2]
+    assert ta_payload["model"] == "google/gemini-3.8-flash"
+    assert ta_payload["max_tokens"] == 1000
+    assert ta_payload["reasoning_effort"] == "minimal"
+    assert "top_p" not in ta_payload
+    assert ta_res.model == "google/gemini-3.8-flash"
+    assert ta_res.script == tamil_line
+    assert ta_res.script_ui != ""
+    assert not any("\u0B80" <= ch <= "\u0BFF" for ch in ta_res.script_ui)
+
+    # 3. Empty choices / None content, broken fragments ("etc.)"), and mid-sentence length
+    #    cutoffs fall back cleanly and log at WARNING level
+    for bad_choice in (
+        {"choices": []},
+        {"choices": [{"finish_reason": "stop", "message": {"content": "etc.)"}}]},
+        {
+            "choices": [
+                {
+                    "finish_reason": "length",
+                    "message": {"content": "Three snoozes on the front door"},
+                }
+            ]
+        },
+    ):
+        caplog.clear()
+        next_response["json"] = bad_choice
+        fb_res = asyncio.run(
+            writer.generate_roast(
+                RoastRequest(
+                    task="Bring parcel inside from front door",
+                    snooze_count=3,
+                    tone_mode="roast",
+                    roast_level=2,
+                    voice_pack="deadpan_en",
+                    language_code="en-IN",
+                )
+            )
+        )
+        assert fb_res.script.strip() != ""
+        assert fb_res.script != "etc.)"
+        assert fb_res.script != "Three snoozes on the front door"
+        assert fb_res.lint.valid is True
+        assert any(
+            rec.levelno == logging.WARNING
+            and "vercel_roast" in rec.message
+            and "fallback_used=True" in rec.message
+            for rec in caplog.records
+        )
+
+    # 4. Safe 400 retry on google/* when gateway rejects reasoning_effort: retries once without it
+    retry_attempts: list[dict[str, Any]] = []
+
+    def retry_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        retry_attempts.append(body)
+        if "reasoning_effort" in body:
+            return httpx.Response(
+                status_code=400,
+                json={
+                    "error": {
+                        "code": "invalid_request_error",
+                        "message": "Unsupported parameter: reasoning_effort",
+                    }
+                },
+            )
+        return httpx.Response(
+            status_code=200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": tamil_line},
+                    }
+                ],
+                "usage": {"prompt_tokens": 90, "completion_tokens": 55, "total_tokens": 145},
+            },
+        )
+
+    retry_writer = WriterService(
+        settings,
+        client=fake_sarvam,
+        http_client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(retry_handler)
+        ),
+    )
+    retry_res = asyncio.run(
+        retry_writer.generate_roast(
+            RoastRequest(
+                task="Bring parcel inside from front door",
+                snooze_count=3,
+                tone_mode="roast",
+                roast_level=2,
+                voice_pack="tanglish_banter",
+                language_code="ta-IN",
+                native_script=True,
+            )
+        )
+    )
+    assert len(retry_attempts) == 2
+    assert retry_attempts[0]["reasoning_effort"] == "minimal"
+    assert "reasoning_effort" not in retry_attempts[1]
+    assert retry_res.script == tamil_line
+
+    # 5. OpenAI/Vercel-style 429 error body + Retry-After surfaces cleanly via API route
+    next_response["status"] = 429
+    next_response["headers"] = {"Retry-After": "12"}
+    next_response["json"] = {
+        "error": {
+            "code": "rate_limit_exceeded",
+            "message": "Gateway quota exceeded for anthropic/claude-sonnet-5.",
+        }
+    }
+    app = create_app(settings, enable_scheduler=False)
+    app.dependency_overrides[get_writer_service] = lambda: writer
+    client = TestClient(app)
+    r_err = client.post(
+        "/api/roast",
+        json={
+            "task": "Bring parcel inside from front door",
+            "snooze_count": 3,
+            "tone_mode": "roast",
+            "roast_level": 2,
+        },
+    )
+    assert r_err.status_code == 429
+    assert r_err.headers.get("retry-after") == "12"
+    err_body = r_err.json()["error"]
+    assert err_body["code"] == "rate_limit_exceeded"
+    assert "Gateway quota exceeded" in err_body["message"]
+
+
+def test_roast_fallback_non_roast_sarvam_isolation_and_vercel_safety_invariants(
+    tmp_path: Path,
+) -> None:
+    from app.schemas import ParseReminderRequest, RoastRequest, StepRequest
+    from app.services.prism import PrismService
+
+    # 1. When ai_gateway_api_key is unset, generate_roast falls back to Sarvam _complete()
+    settings_no_gw = make_test_settings(tmp_path)
+    assert settings_no_gw.roast_writer_configured is False
+    fake_sarvam_fallback = FakeChatSDKClient(content="Fallback Sarvam roast line.")
+    writer_fallback = WriterService(settings_no_gw, client=fake_sarvam_fallback)
+    fb_res = asyncio.run(
+        writer_fallback.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=3,
+                tone_mode="roast",
+                roast_level=2,
+            )
+        )
+    )
+    assert fb_res.model == "sarvam-105b-conversations"
+    assert len(fake_sarvam_fallback.calls) == 1
+
+    # 2. With ai_gateway_api_key set:
+    #    - generate_step, parse_reminder, classify_and_reply_nudge stay strictly on Sarvam
+    #    - gentle, calm (snooze=0), and cold_resignation (snooze=4+) safety invariants hold on Vercel responses
+    gateway_calls: list[dict[str, Any]] = []
+    gateway_reply_text = {"value": ""}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        gateway_calls.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            status_code=200,
+            json={
+                "choices": [{"message": {"content": gateway_reply_text["value"]}}],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52},
+            },
+        )
+
+    settings_gw = Settings(
+        sarvam_api_key="test-sarvam-key",
+        ai_gateway_api_key="vg_live_key",
+        ai_gateway_base_url="https://ai-gateway.vercel.sh/v1",
+        roast_writer_model="anthropic/claude-sonnet-5",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "iso.db",
+        frontend_dist_dir=tmp_path / "nonexistent_dist",
+    )
+
+    fake_sarvam = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "understood": True,
+                "title": "Pay Wi-Fi bill",
+                "due_at": "2026-12-29T20:00:00+11:00",
+                "group_name": "People & Admin",
+                "important": True,
+                "roast_level": "medium",
+                "smallest_step": "Open banking app.",
+                "spoken_script": "Just open the banking app for sixty seconds.",
+                "estimated_seconds": 60,
+                "action": "done",
+                "new_due_iso": None,
+                "excuse_logged": None,
+                "closer_text": "Done and dusted.",
+            }
+        )
+    )
+    writer = WriterService(
+        settings_gw,
+        client=fake_sarvam,
+        http_client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ),
+    )
+
+    # Non-roast methods MUST NOT call Vercel AI Gateway
+    step_res = asyncio.run(writer.generate_step(StepRequest(task="Pay Wi-Fi bill")))
+    parse_res = asyncio.run(
+        writer.parse_reminder(
+            ParseReminderRequest(
+                text="Remind me to pay Wi-Fi bill tonight at 8pm",
+                reference_iso="2026-12-29T16:00:00+11:00",
+            )
+        )
+    )
+    store = SQLiteStore(settings_gw.sqlite_db_path)
+    task = store.create_task(TaskCreate(title="Pay Wi-Fi bill", group_name="People & Admin"))
+    fake_prism = PrismService(
+        settings_gw,
+        client=FakePrismSDKClient(
+            response=SimpleNamespace(
+                answers={
+                    "distress_floor": SimpleNamespace(noul=0.05),
+                    "excuse_bucket": SimpleNamespace(
+                        choice="later",
+                        confidence=0.9,
+                        probabilities={"not_okay": 0.02, "busy": 0.08, "too_much": 0.05, "later": 0.85},
+                    ),
+                    "roast_readiness": SimpleNamespace(
+                        score=6.0,
+                        confidence=0.8,
+                        legend={},
+                        probabilities={},
+                    ),
+                },
+                usage=SimpleNamespace(input_tokens=30, output_tokens=0),
+            )
+        ),
+    )
+    nudge_res = asyncio.run(
+        writer.classify_and_reply_nudge(
+            task=task,
+            transcript="Already paid it",
+            voice_pack="deadpan_en",
+            native_script=True,
+            reference_iso="2026-12-29T16:00:00+11:00",
+            prism_service=fake_prism,
+        )
+    )
+    assert step_res.smallest_step == "Open banking app."
+    assert parse_res.title == "Pay Wi-Fi bill"
+    assert nudge_res.action == "done"
+    assert len(gateway_calls) == 0
+    assert len(fake_sarvam.calls) == 3
+
+    # Gentle mode on Vercel response strips all tags and omits snooze/excuses
+    gateway_reply_text["value"] = "<angry>Leave it tonight! [SIGH]</angry> Rest up... ... tomorrow works."
+    gentle_res = asyncio.run(
+        writer.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=4,
+                tone_mode="roast",
+                roast_level=0,
+                excuse="Feeling completely drained",
+            )
+        )
+    )
+    assert gentle_res.tone_mode == "gentle"
+    assert "<" not in gentle_res.script and "[" not in gentle_res.script
+    assert "... ..." not in gentle_res.script
+
+    # Calm mode (snooze_count=0) on Vercel response strips all tags
+    gateway_reply_text["value"] = "<confused>Pay Wi-Fi bill is due now [LAUGH] ... ... quick nudge."
+    calm_res = asyncio.run(
+        writer.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=0,
+                tone_mode="calm",
+                roast_level=1,
+            )
+        )
+    )
+    assert calm_res.tone_mode == "calm"
+    assert "<" not in calm_res.script and "[" not in calm_res.script
+    assert "... ..." not in calm_res.script
+
+    # Cold resignation (snooze_count=4) on Vercel strips <angry>/<shout>/[LAUGH] while keeping <sad>/[SIGH]
+    gateway_reply_text["value"] = (
+        "<angry>Four times!</angry> <shout>Hey</shout> <sad>Fine... ... [SIGH]</sad> [LAUGH] Keep it on the list."
+    )
+    cold_res = asyncio.run(
+        writer.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=4,
+                tone_mode="roast",
+                roast_level=2,
+            )
+        )
+    )
+    assert "<angry>" not in cold_res.script and "</angry>" not in cold_res.script
+    assert "<shout>" not in cold_res.script and "</shout>" not in cold_res.script
+    assert "[LAUGH]" not in cold_res.script
+    assert "<sad>" in cold_res.script and "[SIGH]" in cold_res.script
+    assert "... ..." not in cold_res.script
+    assert len(gateway_calls) == 3
+
+
+# ---------------------------------------------------------------------------
+# 13. Hybrid Flatmate Greeting Deck + Spoken Carousel Briefing (/api/briefing)
+# ---------------------------------------------------------------------------
+
+
+def test_briefing_routes_via_vercel_gateway_tanglish_override_and_sanitization(
+    tmp_path: Path,
+) -> None:
+    captured_requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+    next_response: dict[str, Any] = {
+        "status": 200,
+        "json": {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "greetings": [
+                                    {"lead": "Evening.", "tail": "Porch parcel?"},
+                                    {"lead": "Two done.", "tail": "Don't stop... ... now."},
+                                    {
+                                        "lead": "This greeting pair is way too long",
+                                        "tail": "to ever fit on a 390px iPhone screen",
+                                    },
+                                    {"lead": "Water 3/8.", "tail": "Dry spell."},
+                                    {"lead": "Landlord", "tail": "still waiting."},
+                                ],
+                                "spoken_briefing": (
+                                    "<confused>Evening, porch parcel? [SIGH] ... ... "
+                                    "Your package is still camping by the front door and your landlord "
+                                    "is waiting on that lease reply."
+                                ),
+                            }
+                        ),
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 180, "completion_tokens": 95, "total_tokens": 275},
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append((str(request.url), dict(request.headers), body))
+        return httpx.Response(status_code=next_response["status"], json=next_response["json"])
+
+    settings_gw = Settings(
+        sarvam_api_key="test-sarvam-key",
+        ai_gateway_api_key="vg_briefing_key",
+        ai_gateway_base_url="https://ai-gateway.vercel.sh/v1",
+        roast_writer_model="anthropic/claude-sonnet-5",
+        roast_writer_tanglish_model="google/gemini-3.8-flash",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "briefing.db",
+        frontend_dist_dir=tmp_path / "nonexistent_dist",
+    )
+    fake_sarvam = FakeChatSDKClient(content="Should not be called when gateway key set")
+    writer = WriterService(
+        settings_gw,
+        client=fake_sarvam,
+        http_client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ),
+    )
+
+    app = create_app(settings_gw, enable_scheduler=False)
+    app.dependency_overrides[get_writer_service] = lambda: writer
+    client = TestClient(app)
+
+    # 1. English briefing via Vercel AI Gateway: max_tokens=1400, no top_p, no reasoning_effort,
+    #    drops >32-char Latin pair, collapses "... ...", caps to <= 1 Bulbul tag, lints <= 320 chars
+    r_en = client.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "native_script": True,
+            "local_hour": 19,
+            "done_today": 2,
+            "snoozes_today": 7,
+            "top_excuse": "stuck in traffic",
+            "gentle_mode": False,
+            "habits": [{"name": "Water", "done": 3, "target": 8}],
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Bring parcel inside from front door",
+                    "snooze_count": 4,
+                    "minutes_overdue": 35,
+                    "group_name": "Chores",
+                    "gentle_mode": False,
+                },
+                {
+                    "id": "t2",
+                    "title": "Reply to landlord about lease",
+                    "snooze_count": 3,
+                    "minutes_overdue": 120,
+                    "group_name": "People & Admin",
+                    "gentle_mode": False,
+                },
+            ],
+        },
+    )
+    assert r_en.status_code == 200
+    d_en = r_en.json()
+    assert len(fake_sarvam.calls) == 0
+    assert len(captured_requests) == 1
+    url, headers, payload = captured_requests[0]
+    assert url == "https://ai-gateway.vercel.sh/v1/chat/completions"
+    assert headers["authorization"] == "Bearer vg_briefing_key"
+    assert payload["model"] == "anthropic/claude-sonnet-5"
+    assert payload["max_tokens"] == 1400
+    assert "temperature" in payload
+    assert "top_p" not in payload
+    assert "reasoning_effort" not in payload
+    assert d_en["model"] == "anthropic/claude-sonnet-5"
+    assert 3 <= len(d_en["greetings"]) <= 5
+    for pair in d_en["greetings"]:
+        combined = pair["lead"] + pair["tail"]
+        assert len(combined) <= 32
+        assert "... ..." not in combined
+        assert "<" not in combined and "[" not in combined
+    assert "... ..." not in d_en["spoken_briefing"]
+    assert len(d_en["spoken_briefing"]) <= 320
+    assert d_en["lint"]["valid"] is True
+    # Capped to at most 1 Bulbul tag total (<confused> kept, extra [SIGH] stripped)
+    total_tags = len(d_en["lint"]["emotion_tags_found"]) + len(
+        d_en["lint"]["sound_tags_found"]
+    )
+    assert total_tags <= 1
+    assert "<" not in d_en["spoken_briefing_ui"]
+    assert "[" not in d_en["spoken_briefing_ui"]
+    assert d_en["usage"]["total_tokens"] == 275
+
+    # 2. Tanglish dual-track switches to google/gemini-3.8-flash, max_tokens=1600,
+    #    reasoning_effort="minimal", native Tamil spoken_briefing + Romanized greetings & UI
+    next_response["json"] = {
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "greetings": [
+                                {"lead": "Vaasalla parcel", "tail": "still waiting."},
+                                {"lead": "Vandhuttiyaa?", "tail": "List paaru."},
+                                {"lead": "Rendu done.", "tail": "Semma pace."},
+                            ],
+                            "spoken_briefing": (
+                                "வாசல்ல இருக்க parcel இன்னும் wait பண்ணுது. "
+                                "அத உள்ள எடுத்துட்டு landlord க்கு ஒரு reply போட்டுடு பாரு."
+                            ),
+                            "spoken_briefing_ui": (
+                                "Vaasalla irukka parcel innum wait pannudhu. "
+                                "Adha ulla eduthuttu landlord ku oru reply pottudu paaru."
+                            ),
+                        }
+                    )
+                },
+            }
+        ],
+        "usage": {"prompt_tokens": 210, "completion_tokens": 140, "total_tokens": 350},
+    }
+    r_ta = client.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "tanglish_banter",
+            "language_code": "ta-IN",
+            "native_script": True,
+            "local_hour": 20,
+            "done_today": 2,
+            "snoozes_today": 4,
+            "gentle_mode": False,
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Bring parcel inside from front door",
+                    "snooze_count": 4,
+                    "minutes_overdue": 40,
+                    "group_name": "Chores",
+                    "gentle_mode": False,
+                }
+            ],
+        },
+    )
+    assert r_ta.status_code == 200
+    d_ta = r_ta.json()
+    ta_payload = captured_requests[1][2]
+    assert ta_payload["model"] == "google/gemini-3.8-flash"
+    assert ta_payload["max_tokens"] == 1600
+    assert ta_payload["reasoning_effort"] == "minimal"
+    assert "top_p" not in ta_payload
+    assert d_ta["model"] == "google/gemini-3.8-flash"
+    assert d_ta["greetings"][0]["lead"] == "Vaasalla parcel"
+    assert any("\u0B80" <= ch <= "\u0BFF" for ch in d_ta["spoken_briefing"])
+    assert not any("\u0B80" <= ch <= "\u0BFF" for ch in d_ta["spoken_briefing_ui"])
+    for g in d_ta["greetings"]:
+        assert not any("\u0B80" <= ch <= "\u0BFF" for ch in (g["lead"] + g["tail"]))
+
+    # 2b. Hinglish native_script=True allows Devanagari pairs up to 44 code points (> 32)
+    hi_lead = "दरवाज़े पे parcel"  # 17 code points
+    hi_tail = "अभी तक इंतज़ार में है."  # 23 code points -> 41 with space (<= 44, > 32)
+    assert 32 < len(hi_lead) + 1 + len(hi_tail) <= 44
+    next_response["json"] = {
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "greetings": [
+                                {"lead": hi_lead, "tail": hi_tail},
+                                {"lead": "आ गए?", "tail": "बढ़िया."},
+                                {"lead": "दो done.", "tail": "बढ़िया pace."},
+                            ],
+                            "spoken_briefing": "दरवाज़े पे parcel अभी तक इंतज़ार में है, बस अंदर ले आओ।",
+                        }
+                    )
+                },
+            }
+        ],
+        "usage": {"prompt_tokens": 160, "completion_tokens": 90, "total_tokens": 250},
+    }
+    r_hi = client.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "hinglish_drama",
+            "language_code": "hi-IN",
+            "native_script": True,
+            "local_hour": 20,
+            "done_today": 2,
+            "snoozes_today": 3,
+            "gentle_mode": False,
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Bring parcel inside from front door",
+                    "snooze_count": 3,
+                    "minutes_overdue": 30,
+                    "group_name": "Chores",
+                    "gentle_mode": False,
+                }
+            ],
+        },
+    )
+    assert r_hi.status_code == 200
+    assert r_hi.json()["greetings"][0]["lead"] == hi_lead
+
+    # 3. All carousel tasks with snooze_count == 0 -> strictly 0 tags in spoken_briefing
+    next_response["json"] = {
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "greetings": [
+                                {"lead": "Right on time.", "tail": "Easy win."},
+                                {"lead": "Fresh list.", "tail": "No drama."},
+                                {"lead": "Water 4/8.", "tail": "Good start."},
+                            ],
+                            "spoken_briefing": "<angry>Right on time! [SIGH]</angry> Vitamin D is up now, quick nudge.",
+                        }
+                    )
+                },
+            }
+        ],
+        "usage": {"prompt_tokens": 120, "completion_tokens": 60, "total_tokens": 180},
+    }
+    r_zero = client.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "native_script": True,
+            "local_hour": 10,
+            "done_today": 1,
+            "snoozes_today": 0,
+            "gentle_mode": False,
+            "carousel_tasks": [
+                {
+                    "id": "t_zero",
+                    "title": "Take vitamin D",
+                    "snooze_count": 0,
+                    "minutes_overdue": 0,
+                    "group_name": "Personal",
+                    "gentle_mode": False,
+                }
+            ],
+        },
+    )
+    assert r_zero.status_code == 200
+    d_zero = r_zero.json()
+    assert "<" not in d_zero["spoken_briefing"]
+    assert "[" not in d_zero["spoken_briefing"]
+    assert d_zero["lint"]["valid"] is True
+
+    # 4. Malformed / truncated JSON falls back cleanly to valid 3-5 pairs + spoken briefing
+    next_response["json"] = {
+        "choices": [
+            {
+                "finish_reason": "length",
+                "message": {"content": '{"greetings": [{"lead": "Evening.'},
+            }
+        ],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+    }
+    r_bad = client.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "native_script": True,
+            "local_hour": 21,
+            "done_today": 0,
+            "snoozes_today": 3,
+            "gentle_mode": False,
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Pay Wi-Fi bill",
+                    "snooze_count": 3,
+                    "minutes_overdue": 60,
+                    "group_name": "Assignments",
+                    "gentle_mode": False,
+                }
+            ],
+        },
+    )
+    assert r_bad.status_code == 200
+    d_bad = r_bad.json()
+    assert 3 <= len(d_bad["greetings"]) <= 5
+    assert d_bad["spoken_briefing"].strip() != ""
+    assert d_bad["lint"]["valid"] is True
+
+    # 5. Empty ai_gateway_api_key falls back to Sarvam _complete()
+    settings_no_gw = make_test_settings(tmp_path)
+    fake_sarvam_fb = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "greetings": [
+                    {"lead": "Evening.", "tail": "Same stand-off."},
+                    {"lead": "One done.", "tail": "Not bad."},
+                    {"lead": "Wi-Fi bill", "tail": "still waiting."},
+                ],
+                "spoken_briefing": "Evening, same stand-off. That Wi-Fi bill is still sitting on your list.",
+            }
+        )
+    )
+    writer_no_gw = WriterService(settings_no_gw, client=fake_sarvam_fb)
+    app_no_gw = create_app(settings_no_gw, enable_scheduler=False)
+    app_no_gw.dependency_overrides[get_writer_service] = lambda: writer_no_gw
+    client_no_gw = TestClient(app_no_gw)
+    r_fb = client_no_gw.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "local_hour": 20,
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Pay Wi-Fi bill",
+                    "snooze_count": 2,
+                    "minutes_overdue": 30,
+                    "group_name": "Assignments",
+                    "gentle_mode": False,
+                }
+            ],
+        },
+    )
+    assert r_fb.status_code == 200
+    assert r_fb.json()["model"] == "sarvam-105b-conversations"
+    assert len(fake_sarvam_fb.calls) == 1
+
+
+def test_briefing_gentle_mode_is_tag_free_and_zero_sarcasm(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    fake_chat = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "greetings": [
+                    {"lead": "<whisper>Easy pace", "tail": "today... ... [SIGH]"},
+                    {"lead": "One step", "tail": "is enough."},
+                    {"lead": "No rush", "tail": "at all."},
+                ],
+                "spoken_briefing": "<sad>Easy pace today... ... [SIGH]</sad> Leave the heavy stuff for tomorrow and take a breather.",
+            }
+        )
+    )
+    app = create_app(settings, enable_scheduler=False)
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_chat
+    )
+    client = TestClient(app)
+
+    for payload in (
+        {
+            "voice_pack": "gentle_only",
+            "language_code": "en-IN",
+            "native_script": True,
+            "local_hour": 22,
+            "done_today": 1,
+            "snoozes_today": 6,
+            "gentle_mode": False,
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Submit thesis draft",
+                    "snooze_count": 4,
+                    "minutes_overdue": 90,
+                    "group_name": "Assignments",
+                    "gentle_mode": False,
+                }
+            ],
+        },
+        {
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "native_script": True,
+            "local_hour": 22,
+            "done_today": 0,
+            "snoozes_today": 5,
+            "gentle_mode": True,
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Submit thesis draft",
+                    "snooze_count": 4,
+                    "minutes_overdue": 90,
+                    "group_name": "Assignments",
+                    "gentle_mode": True,
+                }
+            ],
+        },
+    ):
+        resp = client.post("/api/briefing", json=payload)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert 3 <= len(data["greetings"]) <= 5
+        for g in data["greetings"]:
+            combined = g["lead"] + g["tail"]
+            assert "<" not in combined and "[" not in combined
+            assert "... ..." not in combined
+            assert "snooze" not in combined.lower()
+        assert "<" not in data["spoken_briefing"]
+        assert "[" not in data["spoken_briefing"]
+        assert "... ..." not in data["spoken_briefing"]
+        assert "snooze" not in data["spoken_briefing"].lower()
+        assert data["spoken_briefing"] == data["spoken_briefing_ui"]
+        assert data["lint"]["valid"] is True
+
+
+def test_briefing_empty_carousel_all_clear_and_gentle(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    # Trigger local fallback via empty JSON to verify deterministic empty-carousel behavior
+    fake_chat = FakeChatSDKClient(content="{}")
+    app = create_app(settings, enable_scheduler=False)
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_chat
+    )
+    client = TestClient(app)
+
+    # 1. Normal mode empty carousel -> sarcastic disbelief briefing
+    r_clear = client.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "deadpan_en",
+            "language_code": "en-IN",
+            "native_script": True,
+            "local_hour": 18,
+            "done_today": 3,
+            "snoozes_today": 0,
+            "gentle_mode": False,
+            "carousel_tasks": [],
+        },
+    )
+    assert r_clear.status_code == 200
+    d_clear = r_clear.json()
+    assert 3 <= len(d_clear["greetings"]) <= 5
+    first_combined = d_clear["greetings"][0]["lead"] + d_clear["greetings"][0]["tail"]
+    assert d_clear["spoken_briefing"].startswith(first_combined)
+    assert "suspicious" in d_clear["spoken_briefing"].lower()
+    assert d_clear["lint"]["valid"] is True
+
+    # 2. Gentle mode empty carousel -> calm, warm, strictly tag-free line
+    r_gentle = client.post(
+        "/api/briefing",
+        json={
+            "voice_pack": "gentle_only",
+            "language_code": "en-IN",
+            "native_script": True,
+            "local_hour": 23,
+            "done_today": 0,
+            "snoozes_today": 0,
+            "gentle_mode": True,
+            "carousel_tasks": [],
+        },
+    )
+    assert r_gentle.status_code == 200
+    d_gentle = r_gentle.json()
+    assert 3 <= len(d_gentle["greetings"]) <= 5
+    assert "<" not in d_gentle["spoken_briefing"]
+    assert "[" not in d_gentle["spoken_briefing"]
+    assert "snooze" not in d_gentle["spoken_briefing"].lower()
+    assert "suspicious" not in d_gentle["spoken_briefing"].lower()
+    assert d_gentle["lint"]["valid"] is True
+
+
+# ---------------------------------------------------------------------------
+# 14. Dual-Track Tanglish Architecture (Native Tamil TTS + Romanized Visual UI)
+# ---------------------------------------------------------------------------
+
+
+def test_tanglish_dual_track_roast_briefing_nudge_step_and_push(
+    tmp_path: Path,
+) -> None:
+    import re
+
+    from app.services.push_scheduler import build_push_copy
+
+    tamil_re = re.compile(r"[\u0B80-\u0BFF]")
+    settings = make_test_settings(tmp_path)
+
+    # 1. /api/roast Tanglish: dual JSON works regardless of native_script=True/False;
+    #    leaked Tamil in script_ui triggers deterministic No-Tamil-in-UI fallback!
+    for native_flag in (True, False):
+        fake_roast = FakeChatSDKClient(
+            content=json.dumps(
+                {
+                    "script": "<confused>Front door ல இருக்க parcel... ... இன்னும் wait பண்ணுது பாரு.",
+                    "script_ui": "Front door la irukka parcel... ... innum wait pannudhu paaru.",
+                }
+            )
+        )
+        def _override_roast(c: FakeChatSDKClient = fake_roast) -> Callable[[], WriterService]:
+            return lambda: WriterService(settings, client=c)
+
+        app = create_app(settings, enable_scheduler=False)
+        app.dependency_overrides[get_writer_service] = _override_roast()
+        client = TestClient(app)
+        resp = client.post(
+            "/api/roast",
+            json={
+                "task": "Bring parcel inside from front door",
+                "snooze_count": 3,
+                "tone_mode": "roast",
+                "roast_level": 2,
+                "voice_pack": "tanglish_banter",
+                "language_code": "ta-IN",
+                "native_script": native_flag,
+            },
+        )
+        assert resp.status_code == 200
+        d = resp.json()
+        assert tamil_re.search(d["script"])
+        assert "... ..." not in d["script"]
+        assert d["script_ui"] == "Front door la irukka parcel... innum wait pannudhu paaru."
+        assert not tamil_re.search(d["script_ui"])
+        assert "<" not in d["script_ui"] and "[" not in d["script_ui"]
+
+    # Leaked Tamil in script_ui is deterministically blocked and replaced with Romanized fallback
+    fake_leaked_roast = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "script": "பரவாயில்ல, இன்னைக்கு இத விடு. நிம்மதியா rest எடு.",
+                "script_ui": "பரவாயில்ல, தமிழ் leaked into UI!",
+            }
+        )
+    )
+    app_leak = create_app(settings, enable_scheduler=False)
+    app_leak.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_leaked_roast
+    )
+    r_leak = TestClient(app_leak).post(
+        "/api/roast",
+        json={
+            "task": "Pay Wi-Fi bill",
+            "snooze_count": 3,
+            "tone_mode": "gentle",
+            "roast_level": 0,
+            "voice_pack": "tanglish_banter",
+            "language_code": "ta-IN",
+            "native_script": True,
+        },
+    )
+    assert r_leak.status_code == 200
+    d_leak = r_leak.json()
+    assert tamil_re.search(d_leak["script"])
+    assert "<" not in d_leak["script"] and "[" not in d_leak["script"]
+    assert not tamil_re.search(d_leak["script_ui"])
+    assert "snooze" not in d_leak["script_ui"].lower()
+
+    # 2. /api/briefing Tanglish (including leaked Tamil in greetings + spoken_briefing_ui + GENTLE):
+    fake_leaked_brief = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "greetings": [
+                    {"lead": "தமிழ் leak", "tail": "கூடாது"},
+                    {"lead": "இன்னும்", "tail": "தமிழ்"},
+                ],
+                "spoken_briefing": "<angry>மெதுவா பாத்துக்கலாம் [SIGH]</angry> இன்னைக்கு எந்த அவசரமும் இல்ல.",
+                "spoken_briefing_ui": "மெதுவா தமிழ் leaked here too",
+            }
+        )
+    )
+    app_brief = create_app(settings, enable_scheduler=False)
+    app_brief.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_leaked_brief
+    )
+    r_brief = TestClient(app_brief).post(
+        "/api/briefing",
+        json={
+            "voice_pack": "tanglish_banter",
+            "language_code": "ta-IN",
+            "native_script": False,
+            "local_hour": 21,
+            "done_today": 1,
+            "snoozes_today": 4,
+            "gentle_mode": True,
+            "carousel_tasks": [
+                {
+                    "id": "t1",
+                    "title": "Bring parcel inside",
+                    "snooze_count": 4,
+                    "minutes_overdue": 20,
+                    "group_name": "Chores",
+                    "gentle_mode": True,
+                }
+            ],
+        },
+    )
+    assert r_brief.status_code == 200
+    d_brief = r_brief.json()
+    assert tamil_re.search(d_brief["spoken_briefing"])
+    assert "<" not in d_brief["spoken_briefing"] and "[" not in d_brief["spoken_briefing"]
+    assert not tamil_re.search(d_brief["spoken_briefing_ui"])
+    assert 3 <= len(d_brief["greetings"]) <= 5
+    for g in d_brief["greetings"]:
+        assert not tamil_re.search(g["lead"] + g["tail"])
+
+    # 2b. Opening-line Romanized Tanglish guard on /api/briefing:
+    #     If LLM copies Romanized greetings[0] verbatim at the start of spoken_briefing
+    #     (or writes all-Latin spoken_briefing), backend MUST reject it and emit native Tamil
+    #     from the very opening line for Bulbul while keeping Romanized Tanglish in greetings & UI.
+    for bad_spoken in (
+        "Vandhuttiyaa? List paaru. Front door ல இருக்க parcel இன்னும் wait பண்ணுது.",
+        "Vandhuttiyaa? List paaru. Front door la irukka parcel innum wait pannudhu.",
+    ):
+        fake_roman_opening = FakeChatSDKClient(
+            content=json.dumps(
+                {
+                    "greetings": [
+                        {"lead": "Vandhuttiyaa?", "tail": "List paaru."},
+                        {"lead": "Parcel ah?", "tail": "Still outside."},
+                        {"lead": "Landlord", "tail": "still waiting."},
+                    ],
+                    "spoken_briefing": bad_spoken,
+                    "spoken_briefing_ui": "Vandhuttiyaa? List paaru. Front door la irukka parcel innum wait pannudhu.",
+                }
+            )
+        )
+        def _override_roman(c: FakeChatSDKClient = fake_roman_opening) -> Callable[[], WriterService]:
+            return lambda: WriterService(settings, client=c)
+
+        app_roman = create_app(settings, enable_scheduler=False)
+        app_roman.dependency_overrides[get_writer_service] = _override_roman()
+        r_roman = TestClient(app_roman).post(
+            "/api/briefing",
+            json={
+                "voice_pack": "tanglish_banter",
+                "language_code": "ta-IN",
+                "native_script": True,
+                "local_hour": 19,
+                "done_today": 1,
+                "snoozes_today": 4,
+                "gentle_mode": False,
+                "carousel_tasks": [
+                    {
+                        "id": "t1",
+                        "title": "Bring parcel inside from front door",
+                        "snooze_count": 4,
+                        "minutes_overdue": 35,
+                        "group_name": "Chores",
+                        "gentle_mode": False,
+                    }
+                ],
+            },
+        )
+        assert r_roman.status_code == 200
+        d_roman = r_roman.json()
+        # Opening 45 chars of spoken_briefing MUST be native Tamil for Bulbul (never Romanized Tanglish)
+        assert tamil_re.search(d_roman["spoken_briefing"][:45])
+        assert not d_roman["spoken_briefing"].lower().startswith("vandhuttiyaa")
+        # Visual greetings & spoken_briefing_ui stay 100% Romanized Tanglish
+        assert not tamil_re.search(d_roman["spoken_briefing_ui"])
+        for g in d_roman["greetings"]:
+            assert not tamil_re.search(g["lead"] + g["tail"])
+        # Confirm prompt itself instructs native Tamil opening (NOT verbatim Latin greetings[0])
+        sys_prompt = fake_roman_opening.calls[0]["messages"][0]["content"]
+        assert "NATIVE TAMIL SCRIPT equivalent of `greetings[0]`" in sys_prompt
+
+    # 3. /api/nudge-reply Tanglish: normal reschedule + Prism-triggered GENTLE closer
+    store = SQLiteStore(tmp_path / "dual_nudge.db")
+    t_nudge = store.create_task(
+        TaskCreate(title="Return charger to Karthik", group_name="People & Admin", snooze_count=2)
+    )
+    fake_low_prism = FakePrismSDKClient(
+        response=make_prism_response(
+            distress_noul=0.05,
+            choice="busy",
+            confidence=0.9,
+            probs={"not_okay": 0.02, "busy": 0.85, "too_much": 0.08, "later": 0.05},
+            readiness_score=1.5,
+        )
+    )
+    fake_nudge_chat = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "action": "reschedule",
+                "new_due_iso": "2026-12-29T20:15:00+11:00",
+                "excuse_logged": "In a meeting",
+                "closer_text": "சரி, 8:15 PM க்கு மறுபடி ping பண்றேன்.",
+                "closer_ui": "Seri, 8:15 PM ku marubadi ping panren.",
+            }
+        )
+    )
+    app_nudge = create_app(settings, enable_scheduler=False)
+    app_nudge.dependency_overrides[get_store] = lambda: store
+    app_nudge.dependency_overrides[get_prism_service] = lambda: PrismService(
+        settings, client=fake_low_prism
+    )
+    app_nudge.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_nudge_chat
+    )
+    r_nudge = TestClient(app_nudge).post(
+        "/api/nudge-reply",
+        json={
+            "task_id": t_nudge.id,
+            "transcript": "8:15 ku panren, meeting la irukken",
+            "voice_pack": "tanglish_banter",
+            "native_script": False,
+            "reference_iso": "2026-12-29T19:45:00+11:00",
+        },
+    )
+    assert r_nudge.status_code == 200
+    d_nudge = r_nudge.json()
+    assert tamil_re.search(d_nudge["closer_text"])
+    assert d_nudge["closer_ui"] == "Seri, 8:15 PM ku marubadi ping panren."
+    assert not tamil_re.search(d_nudge["closer_ui"])
+
+    # Prism-triggered GENTLE closer in Tanglish returns native Tamil closer_text & Romanized closer_ui
+    fake_high_prism = FakePrismSDKClient(
+        response=make_prism_response(
+            distress_noul=0.88,
+            choice="not_okay",
+            confidence=0.92,
+            probs={"not_okay": 0.90, "busy": 0.03, "too_much": 0.05, "later": 0.02},
+            readiness_score=0.2,
+        )
+    )
+    fake_gentle_chat = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "closer_text": "<sad>பரவாயில்ல, இன்னைக்கு விடு. நிம்மதியா rest எடு.</sad>",
+                "closer_ui": "Parava illa, innaiku vidu. Nimmadhiyaa rest edu.",
+            }
+        )
+    )
+    app_nudge.dependency_overrides[get_prism_service] = lambda: PrismService(
+        settings, client=fake_high_prism
+    )
+    app_nudge.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_gentle_chat
+    )
+    r_gentle_nudge = TestClient(app_nudge).post(
+        "/api/nudge-reply",
+        json={
+            "task_id": t_nudge.id,
+            "transcript": "Romba drained ah irukken, not okay today",
+            "voice_pack": "tanglish_banter",
+            "native_script": False,
+            "reference_iso": "2026-12-29T19:45:00+11:00",
+        },
+    )
+    assert r_gentle_nudge.status_code == 200
+    d_gn = r_gentle_nudge.json()
+    assert d_gn["action"] == "gentle"
+    assert d_gn["show_helpline"] is True
+    assert tamil_re.search(d_gn["closer_text"])
+    assert "<" not in d_gn["closer_text"] and "[" not in d_gn["closer_text"]
+    assert d_gn["closer_ui"] == "Parava illa, innaiku vidu. Nimmadhiyaa rest edu."
+    assert not tamil_re.search(d_gn["closer_ui"])
+
+    # 4. /api/step Tanglish: native Tamil spoken_script + Romanized smallest_step (blocks leaked Tamil)
+    fake_step_chat = FakeChatSDKClient(
+        content=json.dumps(
+            {
+                "smallest_step": "முதல்ல charger எடுங்க",
+                "spoken_script": "முதல்ல அந்த charger மட்டும் எடுத்து bag ல வச்சிடு.",
+                "estimated_seconds": 45,
+            }
+        )
+    )
+    app_step = create_app(settings, enable_scheduler=False)
+    app_step.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_step_chat
+    )
+    r_step = TestClient(app_step).post(
+        "/api/step",
+        json={
+            "task": "Return charger to Karthik",
+            "voice_pack": "tanglish_banter",
+            "language_code": "ta-IN",
+            "native_script": True,
+        },
+    )
+    assert r_step.status_code == 200
+    d_step = r_step.json()
+    assert tamil_re.search(d_step["spoken_script"])
+    assert not tamil_re.search(d_step["smallest_step"])
+
+    # 5. Web Push notifications (push_scheduler.py): zero Tamil Unicode across all Tanglish states
+    for snoozes, pushes, gentle_flag in (
+        (0, 0, False),
+        (1, 0, False),
+        (2, 2, False),
+        (4, 1, False),
+        (3, 0, True),
+    ):
+        sample_task = t_nudge.model_copy(
+            update={
+                "snooze_count": snoozes,
+                "push_count": pushes,
+                "gentle_mode": gentle_flag,
+            }
+        )
+        p_title, p_body = build_push_copy(sample_task, voice_pack="tanglish_banter")
+        assert not tamil_re.search(p_title)
+        assert not tamil_re.search(p_body)
+
+    # 6. Non-Tanglish packs (deadpan_en & hinglish_drama) stay single-track unchanged
+    fake_hi = FakeChatSDKClient(
+        content="<confused>कार्तिक का charger वापस देना है। [SIGH]"
+    )
+    app_hi = create_app(settings, enable_scheduler=False)
+    app_hi.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=fake_hi
+    )
+    r_hi_roast = TestClient(app_hi).post(
+        "/api/roast",
+        json={
+            "task": "Return charger to Karthik",
+            "snooze_count": 2,
+            "tone_mode": "tease",
+            "roast_level": 1,
+            "voice_pack": "hinglish_drama",
+            "language_code": "hi-IN",
+            "native_script": True,
+        },
+    )
+    assert r_hi_roast.status_code == 200
+    d_hi_roast = r_hi_roast.json()
+    assert "<confused>" in d_hi_roast["script"]
+    assert d_hi_roast["script_ui"] == "कार्तिक का charger वापस देना है।"
+
+
+def test_writer_source_and_fallback_observability_logs(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify source (vercel | sarvam | fallback), fallback_reason, and [writer] logs
+    across generate_roast, generate_briefing, classify_and_reply_nudge, _generate_gentle_closer,
+    and generate_step.
+    """
+    import logging
+
+    from app.schemas import BriefingRequest, RoastRequest, StepRequest
+
+    caplog.set_level(logging.INFO, logger="app.services.writer")
+
+    # 1. Vercel success on generate_roast + generate_briefing
+    next_payload: dict[str, Any] = {
+        "content": "Three snoozes on the Wi-Fi bill... router is sweating.",
+        "finish_reason": "stop",
+    }
+
+    def gw_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code=200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": next_payload["finish_reason"],
+                        "message": {"role": "assistant", "content": next_payload["content"]},
+                    }
+                ],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 12, "total_tokens": 62},
+            },
+        )
+
+    gw_settings = Settings(
+        sarvam_api_key="test-sarvam-key",
+        ai_gateway_api_key="vg_test_key",
+        ai_gateway_base_url="https://ai-gateway.vercel.sh/v1",
+        roast_writer_model="anthropic/claude-sonnet-5",
+        roast_writer_tanglish_model="google/gemini-3.8-flash",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "obs.db",
+        frontend_dist_dir=tmp_path / "nonexistent_dist",
+    )
+    gw_writer = WriterService(
+        gw_settings,
+        client=FakeChatSDKClient(content="unused"),
+        http_client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(gw_handler)
+        ),
+    )
+
+    r_ok = asyncio.run(
+        gw_writer.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=3,
+                tone_mode="roast",
+                roast_level=2,
+            )
+        )
+    )
+    assert r_ok.source == "vercel"
+    assert r_ok.fallback_reason is None
+    assert r_ok.model == "anthropic/claude-sonnet-5"
+    assert any(
+        "[writer] op=roast source=vercel model=anthropic/claude-sonnet-5 reason=ok"
+        in rec.message
+        for rec in caplog.records
+    )
+
+    # 2. Malformed JSON on Tanglish roast -> source=fallback, fallback_reason=bad_json
+    caplog.clear()
+    next_payload["content"] = "not-json-at-all"
+    r_bad_json = asyncio.run(
+        gw_writer.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=3,
+                tone_mode="roast",
+                roast_level=2,
+                voice_pack="tanglish_banter",
+                language_code="ta-IN",
+            )
+        )
+    )
+    assert r_bad_json.source == "fallback"
+    assert r_bad_json.fallback_reason == "bad_json"
+    assert any(
+        "[writer] op=roast source=fallback model=google/gemini-3.8-flash reason=bad_json"
+        in rec.message
+        for rec in caplog.records
+    )
+
+    # 3. Tanglish roast with Tamil Unicode leaked into script_ui -> source=fallback, fallback_reason=tamil_ui_leak
+    caplog.clear()
+    next_payload["content"] = json.dumps(
+        {
+            "script": "Wi-Fi bill இன்னும் pending ஆ? இப்போ கட்டிடு பாரு.",
+            "script_ui": "Wi-Fi bill இன்னும் pending ah?",
+        }
+    )
+    r_leak = asyncio.run(
+        gw_writer.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=3,
+                tone_mode="roast",
+                roast_level=2,
+                voice_pack="tanglish_banter",
+                language_code="ta-IN",
+            )
+        )
+    )
+    assert r_leak.source == "fallback"
+    assert r_leak.fallback_reason == "tamil_ui_leak"
+    assert not any("\u0B80" <= ch <= "\u0BFF" for ch in r_leak.script_ui)
+    assert any(
+        "[writer] op=roast source=fallback model=google/gemini-3.8-flash reason=tamil_ui_leak"
+        in rec.message
+        for rec in caplog.records
+    )
+
+    # 4. Malformed JSON on briefing -> source=fallback, fallback_reason=bad_json
+    caplog.clear()
+    next_payload["content"] = "broken {{{ json"
+    b_bad = asyncio.run(
+        gw_writer.generate_briefing(
+            BriefingRequest(
+                voice_pack="deadpan_en",
+                language_code="en-IN",
+                local_hour=19,
+            )
+        )
+    )
+    assert b_bad.source == "fallback"
+    assert b_bad.fallback_reason == "bad_json"
+    assert any(
+        "[writer] op=briefing source=fallback model=anthropic/claude-sonnet-5 reason=bad_json"
+        in rec.message
+        for rec in caplog.records
+    )
+
+    # 5. Missing ai_gateway_api_key -> source=sarvam, fallback_reason=no_key
+    caplog.clear()
+    no_key_settings = make_test_settings(tmp_path)
+    sarvam_writer = WriterService(
+        no_key_settings,
+        client=FakeChatSDKClient(content="Sarvam fallback roast line right here."),
+    )
+    r_no_key = asyncio.run(
+        sarvam_writer.generate_roast(
+            RoastRequest(
+                task="Pay Wi-Fi bill",
+                snooze_count=2,
+                tone_mode="tease",
+                roast_level=1,
+            )
+        )
+    )
+    assert r_no_key.source == "sarvam"
+    assert r_no_key.fallback_reason == "no_key"
+    assert r_no_key.model == "sarvam-105b-conversations"
+    assert any(
+        "[writer] op=roast source=sarvam model=sarvam-105b-conversations reason=no_key"
+        in rec.message
+        for rec in caplog.records
+    )
+
+    # 6. generate_step with Tanglish Tamil-in-UI leak -> source=fallback, fallback_reason=tamil_ui_leak
+    caplog.clear()
+    step_writer = WriterService(
+        no_key_settings,
+        client=FakeChatSDKClient(
+            content=json.dumps(
+                {
+                    "smallest_step": "முதல்ல bill open பண்ணு",
+                    "spoken_script": "முதல்ல Wi-Fi bill app மட்டும் open பண்ணு.",
+                    "estimated_seconds": 60,
+                }
+            )
+        ),
+    )
+    s_leak = asyncio.run(
+        step_writer.generate_step(
+            StepRequest(
+                task="Pay Wi-Fi bill",
+                voice_pack="tanglish_banter",
+                language_code="ta-IN",
+            )
+        )
+    )
+    assert s_leak.source == "fallback"
+    assert s_leak.fallback_reason == "tamil_ui_leak"
+    assert any(
+        "[writer] op=step source=fallback model=sarvam-105b-conversations reason=tamil_ui_leak"
+        in rec.message
+        for rec in caplog.records
+    )
+
+    # 7. classify_and_reply_nudge gentle closer HTTP error -> source=fallback, fallback_reason=http_error
+    caplog.clear()
+    store = SQLiteStore(no_key_settings.sqlite_db_path)
+    t_gentle = store.create_task(TaskCreate(title="Pay Wi-Fi bill", group_name="People & Admin"))
+    distress_prism = PrismService(
+        no_key_settings,
+        client=FakePrismSDKClient(
+            response=SimpleNamespace(
+                answers={
+                    "distress_floor": SimpleNamespace(noul=0.82),
+                    "excuse_bucket": SimpleNamespace(
+                        choice="not_okay",
+                        confidence=0.9,
+                        probabilities={"not_okay": 0.9, "busy": 0.04, "too_much": 0.03, "later": 0.03},
+                    ),
+                    "roast_readiness": SimpleNamespace(
+                        score=1.0,
+                        confidence=0.9,
+                        legend={},
+                        probabilities={},
+                    ),
+                },
+                usage=SimpleNamespace(input_tokens=40, output_tokens=0),
+            )
+        ),
+    )
+    failing_writer = WriterService(
+        no_key_settings,
+        client=FakeChatSDKClient(error=RuntimeError("boom")),
+    )
+    n_res = asyncio.run(
+        failing_writer.classify_and_reply_nudge(
+            task=t_gentle,
+            transcript="Honestly really overwhelmed tonight",
+            voice_pack="deadpan_en",
+            native_script=True,
+            reference_iso="2026-12-29T20:00:00+11:00",
+            prism_service=distress_prism,
+        )
+    )
+    assert n_res.action == "gentle"
+    assert n_res.source == "fallback"
+    assert n_res.fallback_reason == "http_error"
+    assert any(
+        "[writer] op=gentle_closer source=fallback model=sarvam-105b-conversations reason=http_error"
+        in rec.message
+        for rec in caplog.records
+    )
+
+
+# ---------------------------------------------------------------------------
+# 15. Insights Receipt Book: Task Title Snapshot, Gentle Dedupe & Zero Tamil
+# ---------------------------------------------------------------------------
+
+
+def test_outcome_events_task_title_migration_and_snapshotting(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy_outcomes.db"
+    # Seed a legacy database whose outcome_events table predates the task_title column
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            group_name TEXT NOT NULL,
+            due_at TEXT,
+            important INTEGER NOT NULL DEFAULT 0,
+            roast_level TEXT NOT NULL DEFAULT 'medium',
+            snooze_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'open',
+            gentle_mode INTEGER NOT NULL DEFAULT 0,
+            carousel_state TEXT NOT NULL DEFAULT 'ask',
+            smallest_step TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+        CREATE TABLE outcome_events (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            excuse_text TEXT,
+            excuse_bucket TEXT,
+            action_taken TEXT,
+            distress_score REAL,
+            gentle_mode INTEGER NOT NULL DEFAULT 0,
+            roast_level INTEGER,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO tasks (id, title, group_name, created_at, updated_at)
+        VALUES ('t_legacy', 'Return library books', 'Personal', '2026-12-28T09:00:00Z', '2026-12-28T09:00:00Z');
+        INSERT INTO outcome_events (id, task_id, event_type, action_taken, created_at)
+        VALUES
+            ('ev_live', 't_legacy', 'done', 'marked_done', '2026-12-28T10:00:00Z'),
+            ('ev_orphan', 'deleted_old_id', 'snooze', 'snooze_1', '2026-12-28T08:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = SQLiteStore(db_path)
+
+    # Migration added task_title and backfilled existing task title
+    insights_before_reset = store.compute_insights()
+    by_id = {ev.id: ev for ev in insights_before_reset.recent_events}
+    assert by_id["ev_live"].task_title == "Return library books"
+    assert by_id["ev_orphan"].task_title == "Past reminder"
+    assert by_id["ev_orphan"].task_title != "Reminder"
+
+    # New outcomes snapshot task_title automatically and survive reset_demo_tasks()
+    fresh = store.create_task(TaskCreate(title="Pay water bill", group_name="Chores"))
+    logged = store.log_outcome(
+        OutcomeCreate(task_id=fresh.id, event_type="done", action_taken="voice_reply_done")
+    )
+    assert logged.task_title == "Pay water bill"
+
+    # Tamil-only title falls back cleanly to "Past reminder" in Insights
+    tamil_ev = store.log_outcome(
+        OutcomeCreate(
+            task_id="orphan_tamil",
+            task_title="முடியாது.",
+            event_type="snooze",
+            action_taken="snooze_1",
+        )
+    )
+    assert tamil_ev.id
+
+    store.reset_demo_tasks()
+    insights_after_reset = store.compute_insights()
+    after_by_id = {ev.id: ev for ev in insights_after_reset.recent_events}
+    assert after_by_id[logged.id].task_title == "Pay water bill"
+    assert after_by_id[tamil_ev.id].task_title == "Past reminder"
+
+
+def test_insights_gentle_dedupe_scoped_24h_and_zero_tamil_leakage(
+    tmp_path: Path,
+) -> None:
+    import re
+
+    tamil_re = re.compile(r"[\u0B80-\u0BFF]")
+    settings = make_test_settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_db_path)
+
+    task = store.create_task(
+        TaskCreate(title="Finish DBMS lab", group_name="Assignments", snooze_count=2)
+    )
+    distress_prism = FakePrismSDKClient(
+        response=make_prism_response(
+            distress_noul=0.74,
+            choice="not_okay",
+            confidence=0.91,
+            probs={"not_okay": 0.85, "busy": 0.05, "too_much": 0.05, "later": 0.05},
+            readiness_score=0.5,
+        )
+    )
+    gentle_chat = FakeChatSDKClient(content="Rest tonight. Everything here can wait.")
+
+    app = create_app(settings, enable_scheduler=False)
+    app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_prism_service] = lambda: PrismService(
+        settings, client=distress_prism
+    )
+    app.dependency_overrides[get_writer_service] = lambda: WriterService(
+        settings, client=gentle_chat
+    )
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/nudge-reply",
+        json={
+            "task_id": task.id,
+            "transcript": "முடியாது.",
+            "voice_pack": "tanglish_banter",
+            "native_script": True,
+            "reference_iso": "2026-12-29T20:00:00+11:00",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["action"] == "gentle"
+
+    # Only 1 gentle row logged (no stacked duplicate Paused rows)
+    raw_outcomes = store.list_outcomes(limit=20)
+    assert len(raw_outcomes) == 1
+    assert raw_outcomes[0].event_type == "gentle_pivot"
+    assert raw_outcomes[0].task_title == "Finish DBMS lab"
+
+    # Timezone-aware 60s dedupe coalesces cross-offset gentle logs for the same task
+    t_tz = store.create_task(TaskCreate(title="Call landlord", group_name="People & Admin"))
+    ev1 = store.log_outcome(
+        OutcomeCreate(
+            task_id=t_tz.id,
+            event_type="excuse_reply",
+            excuse_text="முடியாது.",
+            excuse_bucket="not_okay",
+            gentle_mode=True,
+            roast_level=0,
+        ),
+        created_at="2026-12-29T10:00:00+11:00",  # == 2026-12-28T23:00:00Z
+    )
+    ev2 = store.log_outcome(
+        OutcomeCreate(
+            task_id=t_tz.id,
+            event_type="gentle_pivot",
+            excuse_text="முடியாது.",
+            excuse_bucket="not_okay",
+            action_taken="forced_gentle_mode",
+            gentle_mode=True,
+            roast_level=0,
+        ),
+        created_at="2026-12-28T23:00:30Z",  # 30s later in UTC
+    )
+    assert ev2.id == ev1.id
+    assert len([o for o in store.list_outcomes(limit=20) if o.task_id == t_tz.id]) == 1
+
+    # GET /api/insights has zero Tamil Unicode and crisp gentle pause note
+    ins_resp = client.get("/api/insights")
+    assert ins_resp.status_code == 200
+    ins_json = ins_resp.json()
+    serialized = json.dumps(ins_json, ensure_ascii=False)
+    assert not tamil_re.search(serialized), f"Tamil leaked into Insights: {serialized}"
+    assert ins_json["gentle_active"] is True
+    for ev in ins_json["recent_events"]:
+        assert ev["note"] == "Gentle pause · Roasts paused"
+        assert ev["excuse_text"] is None
+
+    # Scoped 24h gentle_active: once task leaves gentle state and >24h elapses, hero is NOT locked
+    store.update_task(task.id, TaskUpdate(carousel_state="ask", gentle_mode=False))
+    future_now = datetime.now(timezone.utc) + timedelta(hours=30)
+    ins_later = store.compute_insights(now=future_now)
+    assert ins_later.gentle_active is False
+
+
+def test_insights_enriched_receipt_book_metrics_tamil_pre_filter_and_receipt_book(
+    tmp_path: Path,
+) -> None:
+    import re
+
+    tamil_re = re.compile(r"[\u0B80-\u0BFF]")
+    store = SQLiteStore(tmp_path / "receipt_insights.db")
+    now = datetime(2026, 12, 29, 10, 0, 0, tzinfo=timezone.utc)
+
+    # Completed cohort: 1 first-try (snooze_count=0), 1 retried (snooze_count=2)
+    t_first_try = store.create_task(
+        TaskCreate(title="Take vitamin D", group_name="Personal", snooze_count=0)
+    )
+    store.update_task(t_first_try.id, TaskUpdate(status="done"))
+
+    t_retried = store.create_task(
+        TaskCreate(title="Reply to landlord", group_name="People & Admin", snooze_count=2)
+    )
+    store.update_task(t_retried.id, TaskUpdate(status="done"))
+
+    # Active dodged open tasks
+    t_dodged = store.create_task(
+        TaskCreate(title="Bring parcel inside", group_name="Chores", snooze_count=4)
+    )
+    t_other = store.create_task(
+        TaskCreate(title="Put laundry on", group_name="Chores", snooze_count=1)
+    )
+
+    # Voice done
+    store.log_outcome(
+        OutcomeCreate(
+            task_id=t_first_try.id,
+            event_type="done",
+            action_taken="voice_reply_done",
+        ),
+        created_at=to_iso(now - timedelta(hours=2)),
+    )
+    # Voice reschedule with ISO timestamp
+    store.log_outcome(
+        OutcomeCreate(
+            task_id=t_other.id,
+            event_type="reschedule",
+            excuse_bucket="busy",
+            action_taken="voice_reschedule_2026-12-30T18:03:43+11:00",
+        ),
+        created_at=to_iso(now - timedelta(hours=1)),
+    )
+    # 3 raw Tamil excuses + 1 punctuation-only excuse + 1 valid Romanized/English excuse
+    # Tamil entries must be excluded BEFORE ranking so "Stuck in traffic" wins!
+    for i in range(3):
+        store.log_outcome(
+            OutcomeCreate(
+                task_id=t_dodged.id,
+                event_type="excuse_reply",
+                excuse_text="இப்போ பிஸி",
+                excuse_bucket="later",
+                action_taken="voice_excuse_logged",
+            ),
+            created_at=to_iso(now - timedelta(minutes=40 - i)),
+        )
+    store.log_outcome(
+        OutcomeCreate(
+            task_id=t_dodged.id,
+            event_type="excuse_reply",
+            excuse_text="... ...",
+            excuse_bucket="later",
+            action_taken="voice_excuse_logged",
+        ),
+        created_at=to_iso(now - timedelta(minutes=25)),
+    )
+    store.log_outcome(
+        OutcomeCreate(
+            task_id=t_dodged.id,
+            event_type="excuse_reply",
+            excuse_text="Stuck in traffic... ... almost home",
+            excuse_bucket="later",
+            action_taken="voice_excuse_logged",
+        ),
+        created_at=to_iso(now - timedelta(minutes=15)),
+    )
+
+    ins = store.compute_insights(now=now)
+    assert ins.done_count == 2
+    assert ins.first_try_count == 1
+    assert ins.first_try_count <= ins.done_count
+    assert ins.snooze_count == 7  # 0 + 2 + 4 + 1
+    assert ins.voice_replies.done == 1
+    assert ins.voice_replies.rescheduled == 1
+    assert ins.voice_replies.excused == 5
+    assert ins.voice_replies.gentle == 0
+    assert ins.gentle_active is False
+    assert ins.top_excuse == "Stuck in traffic... almost home"
+    assert ins.most_dodged_task is not None
+    assert ins.most_dodged_task.title == "Bring parcel inside"
+    assert ins.most_dodged_task.snooze_count == 4
+
+    # Reschedule event exposes clean rescheduled_to ISO
+    resched_ev = next(e for e in ins.recent_events if e.event_type == "reschedule")
+    assert resched_ev.rescheduled_to == "2026-12-30T18:03:43+11:00"
+    assert resched_ev.task_title == "Put laundry on"
+
+    # Zero Tamil anywhere in computed Insights or Receipt Book
+    assert not tamil_re.search(ins.model_dump_json())
+    rb = store.get_receipt_book(exclude_task_title="Put laundry on", now=now)
+    assert rb.highest_snoozed_other_task is not None
+    assert rb.highest_snoozed_other_task.title == "Bring parcel inside"
+    assert not tamil_re.search(rb.model_dump_json())
+
+
+# ---------------------------------------------------------------------------
+# Hugging Face Spaces / Single-Origin Container Deployment Tests
+# ---------------------------------------------------------------------------
+
+
+def test_health_endpoint_returns_200_and_allows_iframe(tmp_path: Path) -> None:
+    cfg = make_test_settings(tmp_path)
+    app = create_app(settings=cfg, enable_scheduler=False)
+    app.dependency_overrides[get_store] = lambda: SQLiteStore(cfg.sqlite_db_path)
+
+    with TestClient(app) as client:
+        resp = client.get("/api/health")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "models" in body
+    assert "x-frame-options" not in {k.lower() for k in resp.headers.keys()}
+
+
+def test_env_path_overrides_create_parent_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+
+    custom_db = tmp_path / "nested" / "db_dir" / "minder.db"
+    custom_cache = tmp_path / "nested" / "tts_cache_dir"
+    legacy_db = tmp_path / "legacy" / "legacy.db"
+    legacy_cache = tmp_path / "legacy" / "audio_cache"
+
+    assert not custom_db.parent.exists()
+    assert not custom_cache.exists()
+
+    monkeypatch.setenv("SQLITE_DB_PATH", str(legacy_db))
+    monkeypatch.setenv("AUDIO_CACHE_DIR", str(legacy_cache))
+    monkeypatch.setenv("DATABASE_PATH", str(custom_db))
+    monkeypatch.setenv("TTS_CACHE_DIR", str(custom_cache))
+
+    get_settings.cache_clear()
+    try:
+        cfg = get_settings()
+        assert cfg.sqlite_db_path == custom_db
+        assert cfg.audio_cache_dir == custom_cache
+        assert custom_db.parent.is_dir()
+        assert custom_cache.is_dir()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_single_origin_frontend_dist_serving(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<!doctype html><title>Minder</title>", encoding="utf-8")
+    (dist_dir / "manifest.json").write_text('{"name":"Minder","start_url":"/"}', encoding="utf-8")
+    (dist_dir / "sw.js").write_text("// sw", encoding="utf-8")
+
+    cfg = Settings(
+        sarvam_api_key="test-key",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "test.db",
+        frontend_dist_dir=dist_dir,
+    )
+    app = create_app(settings=cfg, enable_scheduler=False)
+    app.dependency_overrides[get_store] = lambda: SQLiteStore(cfg.sqlite_db_path)
+
+    with TestClient(app) as client:
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+        assert "Minder" in root_resp.text
+        assert "x-frame-options" not in {k.lower() for k in root_resp.headers.keys()}
+
+        manifest_resp = client.get("/manifest.json")
+        assert manifest_resp.status_code == 200
+        assert "application/manifest+json" in manifest_resp.headers["content-type"]
+
+        sw_resp = client.get("/sw.js")
+        assert sw_resp.status_code == 200
+        assert sw_resp.headers.get("service-worker-allowed") == "/"
+
+        spa_resp = client.get("/insights")
+        assert spa_resp.status_code == 200
+        assert "Minder" in spa_resp.text
+
+        missing_api = client.get("/api/does-not-exist")
+        assert missing_api.status_code == 404
+
+
+
+
+
+
+
 
 
