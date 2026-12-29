@@ -1,17 +1,25 @@
 import { useMemo, useState } from 'react';
 
+import { useLiveClock } from '../../adapters/useLiveClock';
 import { sortTasksByPriority } from '../../core/ordering';
 import { useRoastStore } from '../../core/store';
 import { TaskRow } from './TaskRow';
 
-type FilterChipId = 'all' | 'Assignments' | 'People & admin' | 'Chores' | 'goals';
+type FilterChipId =
+  | 'all'
+  | 'People & Admin'
+  | 'Chores'
+  | 'Assignments'
+  | 'Personal'
+  | 'goals';
 
 const CHIPS: ReadonlyArray<{ id: FilterChipId; label: string }> = [
   { id: 'all', label: 'All' },
-  { id: 'Assignments', label: 'Assignments' },
-  { id: 'People & admin', label: 'People' },
+  { id: 'People & Admin', label: 'People' },
   { id: 'Chores', label: 'Chores' },
-  { id: 'goals', label: 'Goals' },
+  { id: 'Assignments', label: 'Assignments' },
+  { id: 'Personal', label: 'Personal' },
+  { id: 'goals', label: 'Habits' },
 ];
 
 interface AllRemindersViewProps {
@@ -26,8 +34,10 @@ export function AllRemindersView({ active }: AllRemindersViewProps) {
   const [filter, setFilter] = useState<FilterChipId>('all');
   const [doneOpen, setDoneOpen] = useState(false);
 
+  const { nowMs } = useLiveClock();
+
   const { openTasks, doneTasks } = useMemo(() => {
-    const sorted = sortTasksByPriority(tasks, new Date());
+    const sorted = sortTasksByPriority(tasks, nowMs);
     const matchesFilter = (groupName: string) =>
       filter === 'all' ? true : groupName === filter;
 
@@ -35,7 +45,7 @@ export function AllRemindersView({ active }: AllRemindersViewProps) {
       openTasks: sorted.filter((t) => t.status === 'open' && matchesFilter(t.group_name)),
       doneTasks: sorted.filter((t) => t.status === 'done' && matchesFilter(t.group_name)),
     };
-  }, [filter, tasks]);
+  }, [filter, nowMs, tasks]);
 
   return (
     <section

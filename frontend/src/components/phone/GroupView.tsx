@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 
+import { useLiveClock } from '../../adapters/useLiveClock';
 import { sortTasksByPriority } from '../../core/ordering';
 import { useRoastStore } from '../../core/store';
 import { TaskRow } from './TaskRow';
@@ -20,15 +21,17 @@ export function GroupView({ active }: GroupViewProps) {
     setDoneOpen(false);
   }, [selectedGroup]);
 
-  const groupName = selectedGroup ?? 'Assignments';
+  const groupName = selectedGroup ?? 'People & Admin';
+
+  const { nowMs } = useLiveClock();
 
   const { openTasks, doneTasks } = useMemo(() => {
-    const sorted = sortTasksByPriority(tasks, new Date());
+    const sorted = sortTasksByPriority(tasks, nowMs);
     return {
       openTasks: sorted.filter((t) => t.status === 'open' && t.group_name === groupName),
       doneTasks: sorted.filter((t) => t.status === 'done' && t.group_name === groupName),
     };
-  }, [groupName, tasks]);
+  }, [groupName, nowMs, tasks]);
 
   return (
     <section

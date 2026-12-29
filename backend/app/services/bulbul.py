@@ -50,6 +50,7 @@ _STAGE_DIR_RE = re.compile(
 )
 _MARKDOWN_RE = re.compile(r"(\*\*|__|`)")
 _ELLIPSIS_RE = re.compile(r"\.{2,}|…")
+_REPEATED_ELLIPSIS_RE = re.compile(r"(?:\.{2,}|…)(?:\s*(?:\.{2,}|…))+|\.{4,}")
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?।。\n]+")
 _MEMORY_CACHE_MAX_ENTRIES = 64
 
@@ -337,6 +338,7 @@ def _sanitize_bulbul_text(text: str, *, max_chars: int = BULBUL_MAX_CHARS) -> st
     cleaned = _BRACKET_TAG_RE.sub(_clean_bracket, cleaned)
     cleaned = _STAGE_DIR_RE.sub("", cleaned)
     cleaned = _MARKDOWN_RE.sub("", cleaned)
+    cleaned = _REPEATED_ELLIPSIS_RE.sub("...", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
     if len(cleaned) <= max_chars:

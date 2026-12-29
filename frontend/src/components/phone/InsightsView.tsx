@@ -1,159 +1,92 @@
 import { useEffect, useMemo, useState } from 'react';
 
+import {
+  buildInsightsViewModel,
+  type ActivityBadgeKind,
+  type InsightsFilter,
+} from '../../core/insightsModel';
 import { useRoastStore } from '../../core/store';
-import type { ExcuseBucket, OutcomeRecord } from '../../core/types';
-
-type InsightsFilter = 'all' | 'done' | 'dodge';
-type RowOutcomeVisual = 'done' | 'start' | 'dodge' | 'pause';
 
 interface InsightsViewProps {
   active: boolean;
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
+const FILTER_OPTIONS: readonly [InsightsFilter, string][] = [
+  ['all', 'All'],
+  ['voice', 'Voice'],
+  ['done', 'Done'],
+  ['dodged', 'Dodged'],
+];
+
+function ActivityBadge({ badge, label }: { badge: ActivityBadgeKind; label: string }) {
+  return (
+    <div className={`ins-out ${badge}`}>
+      {badge === 'done' ? (
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 12.5l4.5 4.5L19 7.5" />
+        </svg>
+      ) : null}
+      {badge === 'moved' ? (
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <path d="M21 3v6h-6" />
+        </svg>
+      ) : null}
+      {badge === 'dodged' ? <i className="dot" aria-hidden="true" /> : null}
+      <span>{label}</span>
+    </div>
+  );
 }
-
-function classifyOutcomeRow(ev: OutcomeRecord): RowOutcomeVisual {
-  if (ev.event_type === 'done') {
-    return 'done';
-  }
-  if (ev.event_type === 'step_done' || ev.event_type === 'reschedule') {
-    return 'start';
-  }
-  if (
-    ev.event_type === 'pause' ||
-    ev.event_type === 'gentle_pivot' ||
-    ev.gentle_mode ||
-    ev.excuse_bucket === 'not_okay'
-  ) {
-    return 'pause';
-  }
-  return 'dodge';
-}
-
-function formatOutcomeDetail(ev: OutcomeRecord): string {
-  const bucketLabels: Record<ExcuseBucket, string> = {
-    too_much: 'Too much',
-    busy: 'Busy',
-    later: 'Later',
-    not_okay: 'Not okay',
-  };
-
-  if (ev.event_type === 'done') {
-    return 'Completed';
-  }
-  if (ev.event_type === 'step_done') {
-    return 'Too much · Did smallest step';
-  }
-  if (ev.event_type === 'gentle_pivot') {
-    return 'Not okay · Gentle mode';
-  }
-  if (ev.event_type === 'pause') {
-    return 'Not okay · Paused tonight';
-  }
-  if (ev.event_type === 'reschedule') {
-    const prefix = ev.excuse_bucket ? `${bucketLabels[ev.excuse_bucket]} · ` : '';
-    const action = ev.action_taken?.replace(/_/g, ' ') ?? 'Rescheduled';
-    return `${prefix}${action}`;
-  }
-  if (ev.event_type === 'snooze') {
-    const countMatch = ev.action_taken?.match(/(\d+)/);
-    return countMatch ? `Snoozed (${countMatch[1]}×)` : 'Snoozed';
-  }
-  const bucket = ev.excuse_bucket ? bucketLabels[ev.excuse_bucket] : 'Reply';
-  return ev.excuse_text ? `${bucket} · ${ev.excuse_text}` : bucket;
-}
-
-const OUTCOME_LABELS: Record<RowOutcomeVisual, string> = {
-  done: 'Done',
-  start: 'Started',
-  dodge: 'Dodged',
-  pause: 'Paused',
-};
 
 export function InsightsView({ active }: InsightsViewProps) {
   const insights = useRoastStore((s) => s.insights);
   const tasks = useRoastStore((s) => s.tasks);
+  const voicePackId = useRoastStore((s) => s.voiceSettings.packId);
   const loadInsights = useRoastStore((s) => s.loadInsights);
 
   const [filter, setFilter] = useState<InsightsFilter>('all');
+  const [clockTick, setClockTick] = useState<number>(() => Date.now());
 
   useEffect(() => {
     if (active) {
+      setClockTick(Date.now());
       void loadInsights();
     }
   }, [active, loadInsights]);
 
-  const taskTitleMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const t of tasks) {
-      map.set(t.id, t.title);
-    }
-    return map;
-  }, [tasks]);
+  const vm = useMemo(() => {
+    const tzOffsetMinutes = -new Date(clockTick).getTimezoneOffset();
+    return buildInsightsViewModel({
+      insights,
+      tasks,
+      voicePackId,
+      nowMs: clockTick,
+      tzOffsetMinutes,
+      filter,
+    });
+  }, [clockTick, filter, insights, tasks, voicePackId]);
 
-  const bucketMap = useMemo(() => {
-    const map = new Map<ExcuseBucket, { acted: number; total: number; rate: number }>();
-    for (const row of insights?.bucket_conversions ?? []) {
-      map.set(row.bucket, {
-        acted: row.acted_within_24h,
-        total: row.total_replies,
-        rate: row.conversion_rate,
-      });
-    }
-    return map;
-  }, [insights]);
-
-  const ratioFor = (bucket: ExcuseBucket): string => {
-    const entry = bucketMap.get(bucket);
-    if (!entry) {
-      return '0/0';
-    }
-    return `${entry.acted}/${entry.total}`;
-  };
-
-  const takeaway = useMemo(() => {
-    const candidates: Array<{ bucket: ExcuseBucket; lead: string; tail: string }> = [
-      { bucket: 'too_much', lead: 'Splitting tasks', tail: ' gets you moving.' },
-      { bucket: 'busy', lead: 'Rescheduling cleanly', tail: ' gets it done.' },
-      { bucket: 'later', lead: '1-hour roast loops', tail: ' pull you back.' },
-    ];
-    let best = candidates[0];
-    let bestScore = -1;
-    for (const c of candidates) {
-      const stats = bucketMap.get(c.bucket);
-      if (stats && stats.total > 0 && stats.rate > bestScore) {
-        best = c;
-        bestScore = stats.rate;
-      }
-    }
-    if (bestScore < 0) {
-      return { lead: 'Splitting tasks', tail: ' gets you moving.' };
-    }
-    return best;
-  }, [bucketMap]);
-
-  const rows = useMemo(() => {
-    const events = insights?.recent_events ?? [];
-    return events
-      .map((ev) => ({
-        id: ev.id,
-        title: taskTitleMap.get(ev.task_id) ?? 'Reminder',
-        detail: formatOutcomeDetail(ev),
-        visual: classifyOutcomeRow(ev),
-      }))
-      .filter((row) => {
-        if (filter === 'all') return true;
-        if (filter === 'done') return row.visual === 'done' || row.visual === 'start';
-        return row.visual === 'dodge';
-      });
-  }, [filter, insights, taskTitleMap]);
-
-  const totalTasks = insights?.total_tasks ?? tasks.length;
-  const totalSnoozes = insights?.total_snoozes ?? 0;
-  const totalAnswered = insights?.total_answered ?? 0;
-  const actionRatePct = Math.round((insights?.action_rate_24h ?? 0) * 100);
+  const { pulse, hero } = vm;
 
   return (
     <section
@@ -161,83 +94,108 @@ export function InsightsView({ active }: InsightsViewProps) {
       aria-label="Insights"
       aria-hidden={!active}
     >
-      <div className="scroll">
-        <div className="lab">Live Session &middot; This Week</div>
+      <div className="scroll ins-scroll">
+        <div className="lab">{vm.headerEyebrow}</div>
         <div className="ins-hd">
           <h2 className="ins-h">Insights</h2>
-          <span className="lab">{insights?.recent_events.length ?? 0} logged</span>
+          <span className="lab ins-count">{vm.loggedCountLabel}</span>
         </div>
 
-        <div className="ins-read">
-          <div>
-            <span className="k">Reminders</span>
-            <span className="doto">{pad2(totalTasks)}</span>
+        {/* 3-Stat Pulse Strip (Phantom Surface) */}
+        <div className="ins-read" role="group" aria-label="Session pulse">
+          <div className="ins-pulse-cell">
+            <span className="k">Done</span>
+            <span className="ins-num ins-num-done">{pulse.doneCount}</span>
           </div>
-          <div>
-            <span className="k">Snoozes</span>
-            <span className="doto">{pad2(totalSnoozes)}</span>
+          <div className="ins-pulse-cell">
+            <span className="k">First-Try</span>
+            <span
+              className={`ins-num ${
+                pulse.firstTryTone === 'mint' ? 'ins-num-mint' : 'ins-num-muted'
+              }`}
+            >
+              {pulse.firstTryCount}
+            </span>
           </div>
-          <div>
-            <span className="k">Answered</span>
-            <span className="doto">{pad2(totalAnswered)}</span>
+          <div className="ins-pulse-cell">
+            <span className="k">Dodged</span>
+            <span
+              className={`ins-num ${
+                pulse.dodgedTone === 'coral' ? 'ins-num-coral' : 'ins-num-muted'
+              }`}
+            >
+              {pulse.dodgedCount}
+            </span>
           </div>
         </div>
 
-        <section className="ins-hero">
+        {/* Receipt Book Hero Card (Phantom Surface — Warm Sand in GENTLE mode) */}
+        <section
+          className={`ins-hero${hero.isGentleMode ? ' gentle' : ''}`}
+          aria-label={hero.eyebrow}
+        >
           <div className="ins-hh">
-            <span className="lab">What works on you</span>
-            <div className="ins-stat">
-              <span className="doto">{actionRatePct}%</span>
-              <span className="s">Acted in 24h</span>
-            </div>
+            <span className={`lab${hero.isGentleMode ? ' ins-lab-sand' : ''}`}>
+              {hero.eyebrow}
+            </span>
           </div>
 
           <p className="ins-take">
-            {takeaway.lead}
-            <em>{takeaway.tail}</em>
+            {hero.takeawayLead}
+            <em>{hero.takeawayTail}</em>
           </p>
 
-          <div className="ins-rank">
-            <div className="l">
-              Too much
-              <span>&rarr; Split into smallest step</span>
+          <div className="ins-voice-bar" aria-label="Voice replies breakdown">
+            <div className="ins-voice-head">
+              <span className="ins-sublab">Voice replies</span>
             </div>
-            <span className="doto" style={{ fontSize: 20 }}>
-              {ratioFor('too_much')}
-            </span>
+            <div className="ins-voice-grid">
+              <div className="ins-voice-cell">
+                <span className="ins-voice-k">Done</span>
+                <span className="ins-voice-v">{hero.voiceReplies.done}</span>
+              </div>
+              <div className="ins-voice-cell">
+                <span className="ins-voice-k">Moved</span>
+                <span
+                  className={`ins-voice-v${
+                    hero.voiceReplies.moved > 0 ? ' is-mint' : ''
+                  }`}
+                >
+                  {hero.voiceReplies.moved}
+                </span>
+              </div>
+              <div className="ins-voice-cell">
+                <span className="ins-voice-k">Excused</span>
+                <span className="ins-voice-v">{hero.voiceReplies.excused}</span>
+              </div>
+            </div>
           </div>
 
-          <div className="ins-rank">
-            <div className="l">
-              Busy
-              <span>&rarr; Rescheduled cleanly</span>
+          {!hero.isGentleMode && hero.topExcuse ? (
+            <div className="ins-meta-row">
+              <span className="ins-meta-k">Repeat excuse</span>
+              <span className="ins-meta-v">{hero.topExcuse}</span>
             </div>
-            <span className="doto" style={{ fontSize: 20 }}>
-              {ratioFor('busy')}
-            </span>
-          </div>
+          ) : null}
 
-          <div className="ins-rank">
-            <div className="l">
-              Later
-              <span>&rarr; 1 hour roast loop</span>
+          {!hero.isGentleMode && hero.mostDodgedTask ? (
+            <div className="ins-meta-row">
+              <span className="ins-meta-k">Most dodged</span>
+              <span className="ins-meta-v ins-meta-dodged">
+                <span className="ins-meta-title">{hero.mostDodgedTask.title}</span>
+                <span className="ins-meta-count">
+                  {hero.mostDodgedTask.snoozeCount}&times;
+                </span>
+              </span>
             </div>
-            <span className="doto" style={{ fontSize: 20 }}>
-              {ratioFor('later')}
-            </span>
-          </div>
+          ) : null}
         </section>
 
+        {/* Activity Feed Header & Filter Chips */}
         <div className="ins-sech">
-          <span className="lab">Dodged &amp; answered</span>
-          <div className="ins-flt" role="group" aria-label="Filter insights log">
-            {(
-              [
-                ['all', 'All'],
-                ['done', 'Done'],
-                ['dodge', 'Dodged'],
-              ] as const
-            ).map(([key, label]) => (
+          <span className="lab">Activity</span>
+          <div className="ins-flt" role="group" aria-label="Filter insights activity">
+            {FILTER_OPTIONS.map(([key, label]) => (
               <button
                 key={key}
                 type="button"
@@ -250,46 +208,15 @@ export function InsightsView({ active }: InsightsViewProps) {
           </div>
         </div>
 
-        <div style={{ marginTop: 6 }}>
-          {rows.length > 0 ? (
-            rows.map((row) => (
+        <div className="ins-feed">
+          {vm.filteredRows.length > 0 ? (
+            vm.filteredRows.map((row) => (
               <div key={row.id} className="ins-tr">
                 <div className="l">
                   <b>{row.title}</b>
                   <span>{row.detail}</span>
                 </div>
-                <div className={`ins-out ${row.visual}`}>
-                  {row.visual === 'done' ? (
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="#F2F2F2"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M5 12.5l4.5 4.5L19 7.5" />
-                    </svg>
-                  ) : null}
-                  {row.visual === 'start' ? (
-                    <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-                      <circle
-                        cx="12"
-                        cy="12"
-                        r="8"
-                        fill="none"
-                        stroke="#A0A0A0"
-                        strokeWidth="2"
-                      />
-                      <path d="M12 4a8 8 0 0 0 0 16z" fill="#A0A0A0" />
-                    </svg>
-                  ) : null}
-                  {row.visual === 'dodge' ? <i className="dot" aria-hidden="true" /> : null}
-                  <span>{OUTCOME_LABELS[row.visual]}</span>
-                </div>
+                <ActivityBadge badge={row.badge} label={row.badgeLabel} />
               </div>
             ))
           ) : (

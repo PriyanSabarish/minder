@@ -18,7 +18,15 @@ export interface AudioPlayerSnapshot {
 
 export type AudioPlayerListener = (snapshot: AudioPlayerSnapshot) => void;
 
-function decodeBase64ToBlob(base64: string, contentType: string): Blob {
+// Valid 44-byte silent PCM WAV (1 sample, 8kHz mono) used to prime HTMLAudioElement
+// synchronously inside a user tap gesture on iOS Safari before awaiting /api/tts.
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+// Watchdog timeout started ONLY after audio.play() is invoked on an already-buffered blob.
+const PLAYBACK_START_WATCHDOG_MS = 1800;
+
+export function decodeBase64ToAudioBlob(base64: string, contentType: string): Blob {
   const cleaned = base64.replace(/^data:[^;]+;base64,/, '');
   const binary = window.atob(cleaned);
   const bytes = new Uint8Array(binary.length);
@@ -26,6 +34,17 @@ function decodeBase64ToBlob(base64: string, contentType: string): Blob {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: contentType || 'audio/wav' });
+}
+
+export function isIOSSafariBrowser(): boolean {
+  if (typeof navigator === 'undefined') {
+    return false;
+  }
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1);
+  return isIOS;
 }
 
 function normalizeMimeType(contentType: string): string {
@@ -60,8 +79,26 @@ function waitForBufferUpdate(buffer: SourceBuffer, signal: AbortSignal): Promise
   });
 }
 
+export function isAutoplayBlockedError(err: unknown): boolean {
+  if (!err) {
+    return false;
+  }
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
+    return err.name === 'NotAllowedError';
+  }
+  if (typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'NotAllowedError') {
+    return true;
+  }
+  if (err instanceof Error) {
+    return /notallowederror|didn't interact|autoplay|play\(\) failed/i.test(err.message);
+  }
+  return false;
+}
+
 export class BrowserAudioPlayer {
   private audio: HTMLAudioElement | null = null;
+  private gestureAudio: HTMLAudioElement | null = null;
+  private audioEventAbort: AbortController | null = null;
   private objectUrl: string | null = null;
   private activeAbort: AbortController | null = null;
   private playbackToken = 0;
@@ -71,6 +108,43 @@ export class BrowserAudioPlayer {
     error: null,
   };
   private readonly listeners = new Set<AudioPlayerListener>();
+
+  /**
+   * Synchronously prime an HTMLAudioElement inside a direct user tap/click gesture
+   * so iOS Safari allows subsequent async play() after awaiting POST /api/tts.
+   */
+  unlockForGesture(): void {
+    if (typeof Audio === 'undefined') {
+      return;
+    }
+    try {
+      const el = this.gestureAudio ?? new Audio();
+      el.preload = 'auto';
+      el.setAttribute('playsinline', '');
+      this.gestureAudio = el;
+
+      // Only prime with silent WAV if this element is not actively playing a clip
+      if (this.audio !== el || el.paused) {
+        el.muted = true;
+        el.src = SILENT_WAV_DATA_URI;
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          void playPromise
+            .then(() => {
+              if (this.audio !== el) {
+                el.pause();
+                el.currentTime = 0;
+              }
+            })
+            .catch(() => {
+              // Non-fatal: browser will still attempt normal playback on play().
+            });
+        }
+      }
+    } catch {
+      // Ignore audio unlock errors in restricted environments.
+    }
+  }
 
   getState(): AudioPlayerSnapshot {
     return this.snapshot;
@@ -135,7 +209,23 @@ export class BrowserAudioPlayer {
     }
 
     const token = expectedToken ?? this.beginLoading(clipId);
-    const blob = decodeBase64ToBlob(audioBase64, contentType);
+    const blob = decodeBase64ToAudioBlob(audioBase64, contentType);
+    await this.playBlobInternal(blob, clipId, token);
+  }
+
+  /**
+   * Play an already-buffered Blob directly (used when resuming after AWAITING_AUDIO_UNLOCK
+   * inside a direct user tap gesture with zero network delay).
+   */
+  async playBlob(
+    blob: Blob,
+    clipId = 'clip',
+    expectedToken?: number,
+  ): Promise<void> {
+    if (expectedToken !== undefined && !this.isCurrentToken(expectedToken)) {
+      return;
+    }
+    const token = expectedToken ?? this.beginLoading(clipId);
     await this.playBlobInternal(blob, clipId, token);
   }
 
@@ -312,6 +402,11 @@ export class BrowserAudioPlayer {
       if (!this.isCurrentToken(token) || (err instanceof DOMException && err.name === 'AbortError')) {
         return;
       }
+      if (isAutoplayBlockedError(err)) {
+        this.cleanupActiveMedia();
+        this.emit({ status: 'idle', activeClipId: null, error: null });
+        throw err;
+      }
       const message = err instanceof Error ? err.message : 'Audio stream playback failed.';
       fail(message);
       throw err;
@@ -322,7 +417,7 @@ export class BrowserAudioPlayer {
    * Trigger a browser download of a base64 audio clip (used by the Phase 3 Harness).
    */
   downloadBase64Audio(audioBase64: string, contentType = 'audio/wav', filename = 'bulbul-clip.wav'): void {
-    const blob = decodeBase64ToBlob(audioBase64, contentType);
+    const blob = decodeBase64ToAudioBlob(audioBase64, contentType);
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -359,49 +454,170 @@ export class BrowserAudioPlayer {
     }
 
     const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
+    const audio = this.gestureAudio ?? new Audio();
+    const eventAbort = new AbortController();
+    this.audioEventAbort = eventAbort;
+    audio.muted = false;
+    audio.volume = 1;
     audio.preload = 'auto';
+    audio.setAttribute('playsinline', '');
+    audio.src = url;
+    audio.load();
     this.audio = audio;
     this.objectUrl = url;
+
+    let started = false;
+    let watchdogTimer: number | null = null;
+
+    const clearWatchdog = () => {
+      if (watchdogTimer !== null) {
+        window.clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
+    let resolveStart!: () => void;
+    let rejectStart!: (err: unknown) => void;
+    const startConfirmed = new Promise<void>((resolve, reject) => {
+      resolveStart = resolve;
+      rejectStart = reject;
+    });
+
+    const confirmStarted = () => {
+      if (started || !this.isCurrentToken(token)) {
+        return;
+      }
+      started = true;
+      clearWatchdog();
+      this.emit({ status: 'playing', activeClipId: clipId, error: null });
+      resolveStart();
+    };
+
+    eventAbort.signal.addEventListener(
+      'abort',
+      () => {
+        clearWatchdog();
+        if (!started) {
+          rejectStart(new DOMException('Playback aborted', 'AbortError'));
+        }
+      },
+      { once: true },
+    );
+
+    const onProgressCheck = () => {
+      if (!this.isCurrentToken(token) || started) {
+        return;
+      }
+      if (!audio.paused && audio.currentTime > 0) {
+        confirmStarted();
+      }
+    };
+
+    audio.addEventListener('timeupdate', onProgressCheck, {
+      signal: eventAbort.signal,
+    });
+    audio.addEventListener('playing', onProgressCheck, {
+      signal: eventAbort.signal,
+    });
 
     audio.addEventListener(
       'ended',
       () => {
+        clearWatchdog();
         if (!this.isCurrentToken(token)) {
           return;
+        }
+        if (!started) {
+          // Very short clip finished before timeupdate fired; treat as played.
+          started = true;
+          this.emit({ status: 'playing', activeClipId: clipId, error: null });
+          resolveStart();
         }
         this.cleanupActiveMedia();
         this.emit({ status: 'idle', activeClipId: null, error: null });
       },
-      { once: true },
+      { once: true, signal: eventAbort.signal },
+    );
+
+    audio.addEventListener(
+      'pause',
+      () => {
+        if (!this.isCurrentToken(token) || !started || audio.ended) {
+          return;
+        }
+        // OS audio interruption paused playback mid-clip: settle cleanly so callers never hang.
+        this.cleanupActiveMedia();
+        this.emit({ status: 'idle', activeClipId: null, error: null });
+      },
+      { signal: eventAbort.signal },
     );
 
     audio.addEventListener(
       'error',
       () => {
+        clearWatchdog();
         if (!this.isCurrentToken(token)) {
           return;
+        }
+        const mediaErr = new Error('Browser could not decode or play audio clip.');
+        if (!started) {
+          rejectStart(mediaErr);
         }
         this.cleanupActiveMedia();
         this.emit({
           status: 'error',
           activeClipId: clipId,
-          error: 'Browser could not play audio clip.',
+          error: mediaErr.message,
         });
       },
-      { once: true },
+      { once: true, signal: eventAbort.signal },
     );
 
     try {
-      await audio.play();
-      if (this.isCurrentToken(token)) {
-        this.emit({ status: 'playing', activeClipId: clipId, error: null });
+      // Start unstarted-playback watchdog ONLY once play() is invoked on the buffered blob.
+      watchdogTimer = window.setTimeout(() => {
+        watchdogTimer = null;
+        if (!this.isCurrentToken(token) || started) {
+          return;
+        }
+        if (!audio.paused && audio.currentTime > 0) {
+          confirmStarted();
+          return;
+        }
+        // Stalled / paused at currentTime === 0 on iOS autoplay: tear down to clear Dynamic Island.
+        rejectStart(
+          new DOMException(
+            'Audio playback did not start (autoplay blocked or suspended).',
+            'NotAllowedError',
+          ),
+        );
+      }, PLAYBACK_START_WATCHDOG_MS);
+
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.catch((err) => {
+          clearWatchdog();
+          if (!started) {
+            rejectStart(err);
+          }
+        });
       }
+
+      await startConfirmed;
     } catch (err) {
-      if (!this.isCurrentToken(token)) {
+      clearWatchdog();
+      if (
+        !this.isCurrentToken(token) ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
         return;
       }
-      const message = err instanceof Error ? err.message : 'Audio playback was blocked.';
+      if (isAutoplayBlockedError(err)) {
+        this.cleanupActiveMedia();
+        this.emit({ status: 'idle', activeClipId: null, error: null });
+        throw err;
+      }
+      const message = err instanceof Error ? err.message : 'Audio playback failed.';
       this.cleanupActiveMedia();
       this.emit({ status: 'error', activeClipId: clipId, error: message });
       throw err;
@@ -409,6 +625,10 @@ export class BrowserAudioPlayer {
   }
 
   private cleanupActiveMedia(): void {
+    if (this.audioEventAbort) {
+      this.audioEventAbort.abort();
+      this.audioEventAbort = null;
+    }
     if (this.activeAbort) {
       this.activeAbort.abort();
       this.activeAbort = null;

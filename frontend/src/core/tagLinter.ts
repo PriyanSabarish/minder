@@ -23,8 +23,13 @@ const STAGE_DIR_RE =
   /\((?:whisper(?:ing|s)?|sigh(?:ing|s)?|laugh(?:ing|s)?|cry(?:ing|s)?|cough(?:ing|s)?|shout(?:ing|s)?|angry|angrily|sad|sadly|happy|softly|sarcastically|gasp(?:ing|s)?|chuckle(?:s|ing)?|pause)\)/gi;
 const MARKDOWN_ANY_RE = /(\*\*|__|`)/;
 const ELLIPSIS_RE = /\.{2,}|…/g;
+const REPEATED_ELLIPSIS_RE = /(?:\.{2,}|…)(?:\s*(?:\.{2,}|…))+|\.{4,}/g;
 const SENTENCE_SPLIT_RE = /[.!?।。\n]+/;
 const SPOKEN_WORD_RE = /[\p{L}\p{N}_]/u;
+
+export function collapseRepeatedEllipses(text: string): string {
+  return text.replace(REPEATED_ELLIPSIS_RE, '...');
+}
 
 export function sanitizeBulbulText(text: string, maxChars: number = BULBUL_MAX_CHARS): string {
   let cleaned = text.replace(
@@ -49,9 +54,11 @@ export function sanitizeBulbulText(text: string, maxChars: number = BULBUL_MAX_C
     return canonical ? `[${canonical}]` : '';
   });
 
-  cleaned = cleaned
-    .replace(STAGE_DIR_RE, '')
-    .replace(new RegExp(MARKDOWN_ANY_RE.source, 'g'), '')
+  cleaned = collapseRepeatedEllipses(
+    cleaned
+      .replace(STAGE_DIR_RE, '')
+      .replace(new RegExp(MARKDOWN_ANY_RE.source, 'g'), ''),
+  )
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
 
@@ -69,9 +76,11 @@ export function sanitizeBulbulText(text: string, maxChars: number = BULBUL_MAX_C
 }
 
 export function stripBulbulTags(text: string): string {
-  return text
-    .replace(ANGLE_TAG_RE, '')
-    .replace(BRACKET_TAG_RE, '')
+  return collapseRepeatedEllipses(
+    text
+      .replace(ANGLE_TAG_RE, ' ')
+      .replace(BRACKET_TAG_RE, ' '),
+  )
     .replace(/\s+/g, ' ')
     .trim();
 }

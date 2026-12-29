@@ -32,6 +32,27 @@ class Settings:
             "SARVAM_BASE_URL", "https://api.sarvam.ai"
         ).rstrip("/")
     )
+    ai_gateway_api_key: str = field(
+        default_factory=lambda: (
+            os.getenv("AI_GATEWAY_API_KEY")
+            or os.getenv("VERCEL_AI_GATEWAY_API_KEY")
+            or ""
+        ).strip()
+    )
+    ai_gateway_base_url: str = field(
+        default_factory=lambda: os.getenv(
+            "AI_GATEWAY_BASE_URL", "https://ai-gateway.vercel.sh/v1"
+        ).rstrip("/")
+    )
+    roast_writer_model: str = field(
+        default_factory=lambda: (
+            os.getenv("ROAST_WRITER_MODEL", "anthropic/claude-sonnet-5").strip()
+            or "anthropic/claude-sonnet-5"
+        )
+    )
+    roast_writer_tanglish_model: str = field(
+        default_factory=lambda: os.getenv("ROAST_WRITER_TANGLISH_MODEL", "").strip()
+    )
     bulbul_timeout_seconds: float = field(
         default_factory=lambda: float(os.getenv("BULBUL_TIMEOUT_SECONDS", "90.0"))
     )
@@ -72,10 +93,30 @@ class Settings:
         "http://localhost:4173",
         "http://127.0.0.1:4173",
     )
+    vapid_public_key: str = field(
+        default_factory=lambda: os.getenv("VAPID_PUBLIC_KEY", "").strip()
+    )
+    vapid_private_key: str = field(
+        default_factory=lambda: os.getenv("VAPID_PRIVATE_KEY", "").strip()
+    )
+    vapid_claims_sub: str = field(
+        default_factory=lambda: os.getenv(
+            "VAPID_CLAIMS_SUB", "mailto:minder@local.dev"
+        ).strip()
+        or "mailto:minder@local.dev"
+    )
 
     @property
     def sarvam_key_configured(self) -> bool:
         return bool(self.sarvam_api_key)
+
+    @property
+    def roast_writer_configured(self) -> bool:
+        return bool(self.ai_gateway_api_key)
+
+    @property
+    def push_enabled(self) -> bool:
+        return bool(self.vapid_public_key and self.vapid_private_key)
 
 
 @lru_cache(maxsize=1)

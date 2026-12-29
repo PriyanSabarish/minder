@@ -23,6 +23,9 @@ MAYURA_MODEL: Literal["mayura:v1"] = "mayura:v1"
 
 BULBUL_MAX_CHARS = 500
 WRITER_MAX_CHARS = 350
+BRIEFING_MAX_CHARS = 320
+BRIEFING_LATIN_PAIR_MAX_CHARS = 32
+BRIEFING_INDIC_PAIR_MAX_CHARS = 44
 MAYURA_MAX_CHARS = 1000
 SAARAS_MAX_KEYTERMS = 50
 DISTRESS_SAFETY_THRESHOLD = 0.35
@@ -257,7 +260,7 @@ BulbulRestSampleRate = Literal[8000, 16000, 22050, 24000, 32000, 44100, 48000]
 BulbulStreamSampleRate = Literal[8000, 16000, 22050, 24000]
 
 ExcuseBucket = Literal["not_okay", "busy", "too_much", "later"]
-CarouselState = Literal["ask", "why", "later", "much", "busy", "gentle"]
+CarouselState = Literal["ask", "why", "later", "much", "busy", "gentle", "muted"]
 ToneMode = Literal["gentle", "calm", "tease", "roast"]
 RoastLevelName = Literal["gentle", "medium", "brutal"]
 VoicePackId = Literal[
@@ -267,6 +270,7 @@ VoicePackId = Literal[
     "gentle_only",
 ]
 TaskStatus = Literal["open", "done", "paused"]
+WriterSource = Literal["vercel", "sarvam", "fallback"]
 
 SaarasMode = Literal["transcribe", "translate", "verbatim", "translit", "codemix"]
 
@@ -537,8 +541,58 @@ class RoastRequest(BaseModel):
 
 class RoastResponse(BaseModel):
     script: str
-    model: Literal["sarvam-105b-conversations"] = CHAT_MODEL
+    script_ui: str = ""
+    model: str = CHAT_MODEL
+    source: WriterSource = "sarvam"
+    fallback_reason: str | None = None
     tone_mode: ToneMode
+    lint: TagLintResult
+    latency_ms: float
+    usage: dict[str, int] = Field(default_factory=dict)
+
+
+class BriefingHabit(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    done: int = Field(default=0, ge=0, le=999)
+    target: int = Field(default=1, ge=1, le=999)
+
+
+class BriefingCarouselTask(BaseModel):
+    id: str = Field(..., min_length=1, max_length=64)
+    title: str = Field(..., min_length=1, max_length=300)
+    snooze_count: int = Field(default=0, ge=0, le=99)
+    minutes_overdue: int = Field(default=0, ge=0, le=100800)
+    group_name: str = Field(default="Personal", min_length=1, max_length=80)
+    gentle_mode: bool = False
+
+
+class BriefingRequest(BaseModel):
+    voice_pack: VoicePackId = "deadpan_en"
+    language_code: BulbulLanguageCode = "en-IN"
+    native_script: bool = True
+    local_hour: int = Field(default=12, ge=0, le=23)
+    done_today: int = Field(default=0, ge=0, le=999)
+    snoozes_today: int = Field(default=0, ge=0, le=999)
+    top_excuse: str | None = Field(default=None, max_length=200)
+    gentle_mode: bool = False
+    habits: list[BriefingHabit] = Field(default_factory=list, max_length=8)
+    carousel_tasks: list[BriefingCarouselTask] = Field(
+        default_factory=list, max_length=4
+    )
+
+
+class GreetingPair(BaseModel):
+    lead: str = Field(..., min_length=1, max_length=60)
+    tail: str = Field(default="", max_length=60)
+
+
+class BriefingResponse(BaseModel):
+    greetings: list[GreetingPair]
+    spoken_briefing: str
+    spoken_briefing_ui: str
+    model: str = CHAT_MODEL
+    source: WriterSource = "sarvam"
+    fallback_reason: str | None = None
     lint: TagLintResult
     latency_ms: float
     usage: dict[str, int] = Field(default_factory=dict)
@@ -557,6 +611,8 @@ class StepResponse(BaseModel):
     spoken_script: str
     estimated_seconds: int = Field(default=60, ge=15, le=300)
     model: Literal["sarvam-105b-conversations"] = CHAT_MODEL
+    source: WriterSource = "sarvam"
+    fallback_reason: str | None = None
     lint: TagLintResult
     latency_ms: float
 
@@ -565,7 +621,12 @@ class ParseReminderRequest(BaseModel):
     text: str = Field(..., max_length=500)
     reference_iso: str | None = None
     available_groups: list[str] = Field(
-        default_factory=lambda: ["Assignments", "People & admin", "Chores", "Goals"]
+        default_factory=lambda: [
+            "People & Admin",
+            "Chores",
+            "Assignments",
+            "Personal",
+        ]
     )
 
 
@@ -580,6 +641,31 @@ class ParseReminderResponse(BaseModel):
     nudge_count: int | None = Field(default=None, ge=1, le=6)
     model: Literal["sarvam-105b-conversations"] = CHAT_MODEL
     latency_ms: float
+
+
+NudgeReplyAction = Literal["done", "reschedule", "excuse", "gentle", "unclear"]
+
+
+class NudgeReplyRequest(BaseModel):
+    task_id: str = Field(..., min_length=1, max_length=64)
+    transcript: str = Field(default="", max_length=1000)
+    voice_pack: VoicePackId = "deadpan_en"
+    native_script: bool = True
+    reference_iso: str = Field(..., min_length=1, max_length=64)
+
+
+class NudgeReplyResponse(BaseModel):
+    action: NudgeReplyAction
+    verdict_label: str
+    new_due_iso: str | None = None
+    excuse_logged: str | None = None
+    closer_text: str
+    closer_ui: str
+    show_helpline: bool = False
+    updated_task: TaskRecord | None = None
+    model: str = CHAT_MODEL
+    source: WriterSource = "sarvam"
+    fallback_reason: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -637,6 +723,7 @@ class TaskCreate(BaseModel):
     roast_level: RoastLevelName = "medium"
     snooze_count: int = Field(default=0, ge=0, le=99)
     notes: str | None = Field(default=None, max_length=1000)
+    first_nudge_minutes: int | None = Field(default=None, ge=0, le=1440)
 
 
 class TaskUpdate(BaseModel):
@@ -651,6 +738,7 @@ class TaskUpdate(BaseModel):
     carousel_state: CarouselState | None = None
     smallest_step: str | None = Field(default=None, max_length=400)
     notes: str | None = Field(default=None, max_length=1000)
+    first_nudge_minutes: int | None = Field(default=None, ge=0, le=1440)
 
 
 class TaskRecord(BaseModel):
@@ -669,10 +757,14 @@ class TaskRecord(BaseModel):
     created_at: str
     updated_at: str
     completed_at: str | None = None
+    last_pushed_at: str | None = None
+    push_count: int = 0
+    first_nudge_minutes: int | None = None
 
 
 class OutcomeCreate(BaseModel):
     task_id: str = Field(..., min_length=1, max_length=64)
+    task_title: str | None = Field(default=None, max_length=300)
     event_type: OutcomeEventType
     excuse_text: str | None = Field(default=None, max_length=1000)
     excuse_bucket: ExcuseBucket | None = None
@@ -685,6 +777,8 @@ class OutcomeCreate(BaseModel):
 class OutcomeRecord(OutcomeCreate):
     id: str
     created_at: str
+    note: str | None = None
+    rescheduled_to: str | None = None
 
 
 class InsightsBucketConversion(BaseModel):
@@ -692,6 +786,13 @@ class InsightsBucketConversion(BaseModel):
     total_replies: int
     acted_within_24h: int
     conversion_rate: float
+
+
+class InsightsVoiceReplies(BaseModel):
+    done: int = 0
+    rescheduled: int = 0
+    excused: int = 0
+    gentle: int = 0
 
 
 class InsightsSummary(BaseModel):
@@ -704,6 +805,13 @@ class InsightsSummary(BaseModel):
     action_rate_24h: float
     bucket_conversions: list[InsightsBucketConversion]
     recent_events: list[OutcomeRecord]
+    done_count: int = 0
+    first_try_count: int = 0
+    snooze_count: int = 0
+    voice_replies: InsightsVoiceReplies = Field(default_factory=InsightsVoiceReplies)
+    top_excuse: str | None = None
+    most_dodged_task: ReceiptBookOtherTask | None = None
+    gentle_active: bool = False
 
 
 class FeedbackCreate(BaseModel):
@@ -733,3 +841,72 @@ class FeedbackCreate(BaseModel):
 class FeedbackRecord(FeedbackCreate):
     id: str
     created_at: str
+
+
+# ---------------------------------------------------------------------------
+# Web Push (iOS PWA Persistent Nudges) Schemas
+# ---------------------------------------------------------------------------
+
+
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str = Field(..., min_length=1, max_length=512)
+    auth: str = Field(..., min_length=1, max_length=512)
+
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str = Field(..., min_length=1, max_length=2048)
+    keys: PushSubscriptionKeys
+    user_agent: str = Field(default="", max_length=512)
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str = Field(..., min_length=1, max_length=2048)
+
+
+class PushSubscriptionRecord(BaseModel):
+    id: int
+    endpoint: str
+    p256dh: str
+    auth: str
+    user_agent: str = ""
+    created_at: str
+    last_success_at: str | None = None
+
+
+class PushVapidPublicKeyResponse(BaseModel):
+    public_key: str | None = None
+    enabled: bool
+    demo_chase_enabled: bool
+    subscription_count: int
+
+
+class PushPendingNudgeResponse(BaseModel):
+    task_id: str | None = None
+    created_at: str | None = None
+
+
+class PushChaseModeRequest(BaseModel):
+    enabled: bool
+
+
+class PushChaseModeResponse(BaseModel):
+    ok: bool = True
+    demo_chase_enabled: bool
+
+
+class PushTestRequest(BaseModel):
+    task_id: str | None = None
+    delay_seconds: int = 0
+
+
+class PushTestResponse(BaseModel):
+    ok: bool
+    scheduled: bool
+    task_id: str | None = None
+    delay_seconds: int = 0
+    subscription_count: int = 0
+    detail: str | None = None
+
+
+class PushOkResponse(BaseModel):
+    ok: bool = True

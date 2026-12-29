@@ -6,12 +6,16 @@
 
 import type {
   ApiErrorPayload,
+  BriefingRequest,
+  BriefingResponse,
   DeleteTaskResponse,
   FeedbackCreate,
   FeedbackRecord,
   HealthResponse,
   InsightsSummary,
   LintScriptRequest,
+  NudgeReplyRequest,
+  NudgeReplyResponse,
   OutcomeCreate,
   OutcomeRecord,
   ParseReminderRequest,
@@ -462,6 +466,18 @@ export class ApiClient {
     );
   }
 
+  generateBriefing(
+    payload: BriefingRequest,
+    signal?: AbortSignal,
+  ): Promise<BriefingResponse> {
+    return this.requestJson<BriefingResponse>(
+      '/briefing',
+      { method: 'POST', body: JSON.stringify(payload) },
+      DEFAULT_TIMEOUTS_MS.standard,
+      signal,
+    );
+  }
+
   generateStep(payload: StepRequest, signal?: AbortSignal): Promise<StepResponse> {
     return this.requestJson<StepResponse>(
       '/step',
@@ -479,6 +495,18 @@ export class ApiClient {
       '/parse',
       { method: 'POST', body: JSON.stringify(payload) },
       DEFAULT_TIMEOUTS_MS.standard,
+      signal,
+    );
+  }
+
+  sendNudgeReply(
+    payload: NudgeReplyRequest,
+    signal?: AbortSignal,
+  ): Promise<NudgeReplyResponse> {
+    return this.requestJson<NudgeReplyResponse>(
+      '/nudge-reply',
+      { method: 'POST', body: JSON.stringify(payload) },
+      DEFAULT_TIMEOUTS_MS.prism,
       signal,
     );
   }
@@ -560,6 +588,15 @@ export class ApiClient {
     return this.requestJson<TaskRecord>(
       '/tasks',
       { method: 'POST', body: JSON.stringify(payload) },
+      DEFAULT_TIMEOUTS_MS.standard,
+      signal,
+    );
+  }
+
+  resetDemoTasks(signal?: AbortSignal): Promise<TaskRecord[]> {
+    return this.requestJson<TaskRecord[]>(
+      '/tasks/reset',
+      { method: 'POST' },
       DEFAULT_TIMEOUTS_MS.standard,
       signal,
     );

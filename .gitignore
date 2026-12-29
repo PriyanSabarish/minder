@@ -18,4 +18,4 @@ backend/*.db
 backend/*.sqlite3
 evals/output/
 *.wav
-*.mp3
+*.mp3backend/data/*.db*

@@ -433,3 +433,395 @@ export class BrowserVoiceRecorder {
 }
 
 export const voiceRecorder = new BrowserVoiceRecorder();
+
+// ---------------------------------------------------------------------------
+// Hands-Free Web Audio Silence Auto-Stop VAD (Living Card 1-turn reply)
+// ---------------------------------------------------------------------------
+
+export type SilenceStopReason =
+  | 'silence'
+  | 'no_speech'
+  | 'max_duration'
+  | 'manual'
+  | 'aborted';
+
+export interface SilenceRecordingResult {
+  blob: Blob | null;
+  mimeType: string;
+  filename: string;
+  durationMs: number;
+  speechDetected: boolean;
+  reason: SilenceStopReason;
+}
+
+export interface RecordUntilSilenceOptions {
+  /** Ambient baseline calibration window (ms). Default: 200ms. */
+  baselineWindowMs?: number;
+  /** Minimum RMS threshold floor. Default: 0.025. */
+  minSpeechRms?: number;
+  /** Baseline RMS multiplier for speech detection. Default: 2.2. */
+  baselineMultiplier?: number;
+  /** Continuous silence duration post-speech before auto-stop (ms). Default: 1400ms. */
+  silenceHoldMs?: number;
+  /** Timeout if no speech is detected (ms). Default: 4000ms. */
+  noSpeechTimeoutMs?: number;
+  /** Hard maximum recording duration (ms). Default: 7000ms. */
+  maxDurationMs?: number;
+  /** Live RMS level callback for reactive 13-bar waveform rendering. */
+  onLevel?: (rms: number) => void;
+}
+
+export interface SilenceRecordingHandle {
+  promise: Promise<SilenceRecordingResult>;
+  /** User tapped waveform capsule to finish and send immediately. */
+  stopEarly: () => void;
+  /** Silent escape / cancel: stop mic & AudioContext cleanly without sending. */
+  abort: () => void;
+}
+
+let activeVadCleanup: (() => void) | null = null;
+
+/**
+ * Record microphone audio using Web Audio AnalyserNode silence auto-stop VAD.
+ * Reuses BrowserVoiceRecorder's MIME/extension detection (so iOS Safari audio/mp4
+ * uploads cleanly to /api/stt) and guarantees fresh chunks + full MediaStream and
+ * AudioContext teardown on every run, completion, and abort.
+ */
+export function recordUntilSilence(
+  options: RecordUntilSilenceOptions = {},
+): SilenceRecordingHandle {
+  // Always tear down any prior VAD run before starting a fresh take
+  if (activeVadCleanup) {
+    activeVadCleanup();
+    activeVadCleanup = null;
+  }
+
+  const baselineWindowMs = options.baselineWindowMs ?? 200;
+  const minSpeechRms = options.minSpeechRms ?? 0.025;
+  const baselineMultiplier = options.baselineMultiplier ?? 2.2;
+  const silenceHoldMs = options.silenceHoldMs ?? 1400;
+  const noSpeechTimeoutMs = options.noSpeechTimeoutMs ?? 4000;
+  const maxDurationMs = options.maxDurationMs ?? 7000;
+
+  let finished = false;
+  let stopRequestedReason: SilenceStopReason | null = null;
+  let mediaStream: MediaStream | null = null;
+  let mediaRecorder: MediaRecorder | null = null;
+  let audioCtx: AudioContext | null = null;
+  let rafId = 0;
+  let hardCapTimer: number | null = null;
+  let chunks: Blob[] = [];
+  let speechDetected = false;
+  let startedAt = performance.now();
+  let selectedFormat = { mimeType: 'audio/webm', ext: 'webm' };
+
+  let resolvePromise!: (res: SilenceRecordingResult) => void;
+  let rejectPromise!: (err: Error) => void;
+
+  const promise = new Promise<SilenceRecordingResult>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
+
+  const teardownHardware = () => {
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (hardCapTimer !== null) {
+      window.clearTimeout(hardCapTimer);
+      hardCapTimer = null;
+    }
+    if (audioCtx) {
+      try {
+        void audioCtx.close().catch(() => {});
+      } catch {
+        // Ignore AudioContext close errors.
+      }
+      audioCtx = null;
+    }
+    if (mediaStream) {
+      for (const track of mediaStream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track teardown errors.
+        }
+      }
+      mediaStream = null;
+    }
+  };
+
+  const finishWith = (result: SilenceRecordingResult) => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    teardownHardware();
+    mediaRecorder = null;
+    chunks = [];
+    if (activeVadCleanup === abort) {
+      activeVadCleanup = null;
+    }
+    options.onLevel?.(0);
+    resolvePromise(result);
+  };
+
+  const triggerStop = (reason: SilenceStopReason) => {
+    if (finished || stopRequestedReason !== null) {
+      return;
+    }
+    stopRequestedReason = reason;
+
+    if (reason === 'aborted' || reason === 'no_speech') {
+      const rec = mediaRecorder;
+      if (rec && rec.state !== 'inactive') {
+        try {
+          rec.stop();
+        } catch {
+          // Ignore stop errors during abort/no_speech.
+        }
+      }
+      finishWith({
+        blob: null,
+        mimeType: selectedFormat.mimeType,
+        filename: `recording.${selectedFormat.ext}`,
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        speechDetected,
+        reason,
+      });
+      return;
+    }
+
+    const rec = mediaRecorder;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        finishWith({
+          blob: null,
+          mimeType: selectedFormat.mimeType,
+          filename: `recording.${selectedFormat.ext}`,
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+          speechDetected,
+          reason,
+        });
+      }
+    } else {
+      finishWith({
+        blob: null,
+        mimeType: selectedFormat.mimeType,
+        filename: `recording.${selectedFormat.ext}`,
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        speechDetected,
+        reason,
+      });
+    }
+  };
+
+  const stopEarly = () => {
+    triggerStop('manual');
+  };
+
+  const abort = () => {
+    triggerStop('aborted');
+  };
+
+  activeVadCleanup = abort;
+
+  void (async () => {
+    if (!isVoiceRecordingSupported()) {
+      if (!finished) {
+        finished = true;
+        if (activeVadCleanup === abort) {
+          activeVadCleanup = null;
+        }
+        rejectPromise(
+          new Error('Microphone recording is not supported in this browser.'),
+        );
+      }
+      return;
+    }
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      if (!finished) {
+        finished = true;
+        if (activeVadCleanup === abort) {
+          activeVadCleanup = null;
+        }
+        rejectPromise(
+          err instanceof Error
+            ? err
+            : new Error('Microphone permission denied or unavailable.'),
+        );
+      }
+      return;
+    }
+
+    if (finished || stopRequestedReason === 'aborted') {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track teardown errors.
+        }
+      }
+      return;
+    }
+
+    mediaStream = stream;
+    chunks = [];
+    selectedFormat = detectBestAudioMimeType();
+
+    let recorder: MediaRecorder;
+    try {
+      const hasSupportedType =
+        typeof MediaRecorder.isTypeSupported === 'function' &&
+        MediaRecorder.isTypeSupported(selectedFormat.mimeType);
+      recorder = hasSupportedType
+        ? new MediaRecorder(stream, { mimeType: selectedFormat.mimeType })
+        : new MediaRecorder(stream);
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
+    mediaRecorder = recorder;
+
+    recorder.addEventListener('dataavailable', (event: BlobEvent) => {
+      if (finished || stopRequestedReason === 'aborted') {
+        return;
+      }
+      if (event.data && event.data.size > 0) {
+        chunks.push(event.data);
+      }
+    });
+
+    recorder.addEventListener('error', () => {
+      if (!finished) {
+        finished = true;
+        teardownHardware();
+        mediaRecorder = null;
+        chunks = [];
+        if (activeVadCleanup === abort) {
+          activeVadCleanup = null;
+        }
+        rejectPromise(new Error('Microphone recording failed.'));
+      }
+    });
+
+    recorder.addEventListener('stop', () => {
+      if (finished) {
+        return;
+      }
+      const reason = stopRequestedReason ?? 'silence';
+      const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+      const rawMime = recorder.mimeType || selectedFormat.mimeType || 'audio/webm';
+      const cleanMime = stripMimeParameters(rawMime);
+      const ext = extensionForMime(cleanMime, selectedFormat.ext);
+      const blob =
+        reason === 'aborted' || reason === 'no_speech' || chunks.length === 0
+          ? null
+          : new Blob(chunks, { type: cleanMime });
+
+      finishWith({
+        blob,
+        mimeType: cleanMime,
+        filename: `recording.${ext}`,
+        durationMs,
+        speechDetected,
+        reason,
+      });
+    });
+
+    // Start Web Audio AnalyserNode for baseline + RMS silence auto-stop
+    const AudioCtxCtor =
+      window.AudioContext ??
+      (window as Window & { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+
+    startedAt = performance.now();
+    recorder.start(200);
+
+    hardCapTimer = window.setTimeout(() => {
+      triggerStop('max_duration');
+    }, maxDurationMs);
+
+    if (!AudioCtxCtor) {
+      return;
+    }
+
+    try {
+      const ctx = new AudioCtxCtor();
+      audioCtx = ctx;
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      if (finished) {
+        teardownHardware();
+        return;
+      }
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      const source = ctx.createMediaStreamSource(stream);
+      source.connect(analyser);
+
+      const timeDomain = new Uint8Array(analyser.fftSize);
+      let baselineSum = 0;
+      let baselineSamples = 0;
+      let baselineRms = 0;
+      let lastSpeechAt = startedAt;
+
+      const sampleLoop = () => {
+        if (finished || stopRequestedReason !== null) {
+          return;
+        }
+        analyser.getByteTimeDomainData(timeDomain);
+        let sumSq = 0;
+        for (let i = 0; i < timeDomain.length; i += 1) {
+          const centered = (timeDomain[i] - 128) / 128;
+          sumSq += centered * centered;
+        }
+        const rms = Math.sqrt(sumSq / timeDomain.length);
+        options.onLevel?.(rms);
+
+        const now = performance.now();
+        const elapsed = now - startedAt;
+
+        if (elapsed < baselineWindowMs) {
+          baselineSum += rms;
+          baselineSamples += 1;
+          baselineRms = baselineSum / Math.max(1, baselineSamples);
+        } else {
+          const threshold = Math.max(minSpeechRms, baselineRms * baselineMultiplier);
+          if (rms >= threshold) {
+            speechDetected = true;
+            lastSpeechAt = now;
+          }
+
+          if (speechDetected && now - lastSpeechAt >= silenceHoldMs) {
+            triggerStop('silence');
+            return;
+          }
+          if (!speechDetected && elapsed >= noSpeechTimeoutMs) {
+            triggerStop('no_speech');
+            return;
+          }
+          if (elapsed >= maxDurationMs) {
+            triggerStop('max_duration');
+            return;
+          }
+        }
+
+        rafId = window.requestAnimationFrame(sampleLoop);
+      };
+
+      rafId = window.requestAnimationFrame(sampleLoop);
+    } catch {
+      // If Web Audio fails to initialize, rely on hardCapTimer or manual waveform tap.
+    }
+  })();
+
+  return { promise, stopEarly, abort };
+}

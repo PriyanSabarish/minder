@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 
 import { escalateTaskSnooze } from '../../adapters/ttsController';
-import { parseIsoTimestamp } from '../../core/ordering';
+import { useLiveClock } from '../../adapters/useLiveClock';
 import { useRoastStore } from '../../core/store';
+import { formatDueLabel } from '../../core/timeMapping';
 import type { TaskRecord } from '../../core/types';
 import { getVoicePack } from '../../core/voicePacks';
 
@@ -12,63 +13,39 @@ interface TaskRowProps {
   onPromoted?: () => void;
 }
 
-function formatShortDue(dueAt: string | null): string {
-  const ts = parseIsoTimestamp(dueAt);
-  if (ts === null) {
-    return 'No time';
-  }
-  const date = new Date(ts);
-  const now = new Date();
-
-  const hours = date.getHours();
-  const minutes = date.getMinutes();
-  const hour12 = hours % 12 || 12;
-  const suffix = hours < 12 ? 'am' : 'pm';
-  const timeStr =
-    minutes === 0
-      ? `${hour12} ${suffix}`
-      : `${hour12}:${String(minutes).padStart(2, '0')} ${suffix}`;
-
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
-
-  if (sameDay(date, now)) {
-    return timeStr;
-  }
-
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  if (sameDay(date, tomorrow)) {
-    return `Tomorrow ${timeStr}`;
-  }
-
-  const weekday = date.toLocaleDateString('en-GB', { weekday: 'short' });
-  return `${weekday} ${timeStr}`;
-}
-
 export function TaskRow({ task, showGroupSubtitle = false, onPromoted }: TaskRowProps) {
   const voiceSettings = useRoastStore((s) => s.voiceSettings);
   const toggleTaskDone = useRoastStore((s) => s.toggleTaskDone);
   const setToast = useRoastStore((s) => s.setToast);
+  const { nowMs, tzOffsetMinutes } = useLiveClock();
 
   const [checked, setChecked] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [snoozing, setSnoozing] = useState(false);
 
   const pack = useMemo(() => getVoicePack(voiceSettings.packId), [voiceSettings.packId]);
-  const dueLabel = useMemo(() => formatShortDue(task.due_at), [task.due_at]);
+  const dueInfo = useMemo(
+    () => formatDueLabel(task.due_at, nowMs, tzOffsetMinutes),
+    [nowMs, task.due_at, tzOffsetMinutes],
+  );
+  const dueLabel = dueInfo.label;
+  const isOverdue = dueInfo.isOverdue;
+  const isMuted = task.carousel_state === 'muted' && task.status !== 'done';
 
-  const isOverdue = useMemo(() => {
-    const ts = parseIsoTimestamp(task.due_at);
-    return ts !== null && ts < Date.now();
-  }, [task.due_at]);
-
-  const isRed = !task.gentle_mode && task.status !== 'done' && (task.snooze_count >= 3 || isOverdue);
+  const isRed =
+    !isMuted &&
+    !task.gentle_mode &&
+    task.status !== 'done' &&
+    (task.snooze_count >= 3 || isOverdue);
 
   const roastSubtitle = useMemo(() => {
-    if (task.status === 'done' || task.snooze_count <= 0) {
+    if (task.status === 'done') {
+      return null;
+    }
+    if (isMuted) {
+      return 'Muted';
+    }
+    if (task.snooze_count <= 0) {
       return null;
     }
     if (task.gentle_mode || voiceSettings.packId === 'gentle_only') {
@@ -82,6 +59,7 @@ export function TaskRow({ task, showGroupSubtitle = false, onPromoted }: TaskRow
     }
     return pack.roastPreview(task.title, task.roast_level).ui;
   }, [
+    isMuted,
     pack,
     task.gentle_mode,
     task.roast_level,
@@ -154,7 +132,7 @@ export function TaskRow({ task, showGroupSubtitle = false, onPromoted }: TaskRow
             <span className="r1">
               <span className="rtitle">{task.title}</span>
               <span className="rright">
-                <span className="rtime">
+                <span className={`rtime${isOverdue && !task.gentle_mode && !isMuted ? ' overdue' : ''}`}>
                   {task.important ? <i className="dia" aria-hidden="true" /> : null}
                   {dueLabel}
                 </span>
@@ -173,7 +151,7 @@ export function TaskRow({ task, showGroupSubtitle = false, onPromoted }: TaskRow
 
             {showGroupSubtitle ? <span className="rgrp">{task.group_name}</span> : null}
 
-            {roastSubtitle ? (
+            {roastSubtitle && !isMuted ? (
               <span className="roast">
                 <span className={`rt${isRed ? ' red' : ''}`}>{roastSubtitle}</span>
                 <span className={`d3${isRed ? ' red' : ''}`} aria-label={`${task.snooze_count} of 3 snoozes`}>
@@ -181,6 +159,20 @@ export function TaskRow({ task, showGroupSubtitle = false, onPromoted }: TaskRow
                     <i key={dotIdx} className={dotIdx < task.snooze_count ? 'f' : ''} />
                   ))}
                 </span>
+              </span>
+            ) : isMuted ? (
+              <span className="roast">
+                <span className="rt">
+                  <span className="rmuted">Muted</span>
+                  Tap +1z to resume
+                </span>
+                {task.snooze_count > 0 ? (
+                  <span className="d3" aria-label={`${task.snooze_count} of 3 snoozes`}>
+                    {[0, 1, 2].map((dotIdx) => (
+                      <i key={dotIdx} className={dotIdx < task.snooze_count ? 'f' : ''} />
+                    ))}
+                  </span>
+                ) : null}
               </span>
             ) : null}
           </div>

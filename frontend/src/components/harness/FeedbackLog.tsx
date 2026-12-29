@@ -20,6 +20,7 @@ const VERDICT_CHIPS: readonly VerdictChip[] = [
 
 export function FeedbackLog() {
   const lastClip = useRoastStore((s) => s.lastClip);
+  const lastWriterMeta = useRoastStore((s) => s.lastWriterMeta);
   const voiceSettings = useRoastStore((s) => s.voiceSettings);
   const feedbackEntries = useRoastStore((s) => s.feedbackEntries);
   const loadFeedback = useRoastStore((s) => s.loadFeedback);
@@ -201,6 +202,29 @@ export function FeedbackLog() {
           </strong>
         </div>
       </div>
+
+      {/* Compact Writer Routing Pill (Desktop Harness Only) */}
+      {lastWriterMeta ? (
+        <div
+          className="writer-source-row"
+          data-testid="writer-source-telemetry"
+        >
+          <span className={`writer-pill ${lastWriterMeta.source}`}>
+            {lastWriterMeta.source.toUpperCase()}
+          </span>
+          <span className="writer-model" title={lastWriterMeta.model}>
+            {lastWriterMeta.op} &middot; {lastWriterMeta.model}
+          </span>
+          {lastWriterMeta.fallback_reason ? (
+            <span
+              className="writer-reason"
+              title={`Fallback reason: ${lastWriterMeta.fallback_reason}`}
+            >
+              {lastWriterMeta.fallback_reason}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Monospace Clip Metadata & Warnings Banner */}
       {lastClip ? (

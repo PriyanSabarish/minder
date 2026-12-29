@@ -84,7 +84,7 @@ export function PrismMonitor() {
           setActiveView('today');
           const result = await evaluateTaskExcuse(activeTask.id, clean);
           const stateSnapshot = useRoastStore.getState();
-          const spokenOverride = stateSnapshot.carouselScripts[activeTask.id];
+          const spokenOverride = stateSnapshot.carouselScripts[activeTask.id]?.tts;
           const replyScript =
             spokenOverride ||
             selectScriptText(

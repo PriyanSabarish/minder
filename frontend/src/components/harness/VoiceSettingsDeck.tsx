@@ -43,7 +43,7 @@ export function VoiceSettingsDeck() {
   const prosodyModified =
     Math.abs(voiceSettings.pace - activePack.defaultPace) > 0.001 ||
     Math.abs(voiceSettings.pitch - DEFAULT_VOICE_SETTINGS.pitch) > 0.001 ||
-    Math.abs(voiceSettings.loudness - DEFAULT_VOICE_SETTINGS.loudness) > 0.001;
+    Math.abs(voiceSettings.loudness - activePack.defaultLoudness) > 0.001;
 
   const statusLabel = isLive
     ? activeStream
@@ -238,11 +238,11 @@ export function VoiceSettingsDeck() {
               updateVoiceSettings({
                 pace: activePack.defaultPace,
                 pitch: DEFAULT_VOICE_SETTINGS.pitch,
-                loudness: DEFAULT_VOICE_SETTINGS.loudness,
+                loudness: activePack.defaultLoudness,
               })
             }
           >
-            Reset pace / pitch / loudness to pack default ({activePack.defaultPace.toFixed(2)}&times; / 0.00 / 1.00)
+            Reset pace / pitch / loudness to pack default ({activePack.defaultPace.toFixed(2)}&times; / 0.00 / {activePack.defaultLoudness.toFixed(2)})
           </button>
         </div>
       ) : null}
@@ -287,6 +287,28 @@ export function VoiceSettingsDeck() {
           onClick={() =>
             updateVoiceSettings({
               autoSwapGentleSpeaker: !voiceSettings.autoSwapGentleSpeaker,
+            })
+          }
+        />
+      </div>
+
+      <div className="toggle-row">
+        <div>
+          Hands-Free Auto-Listen
+          <small>
+            Opens mic 220ms after Living Card roast ends (1-turn silence auto-stop)
+          </small>
+        </div>
+        <button
+          type="button"
+          className="ae-tg"
+          id="harnessHandsFreeReply"
+          role="switch"
+          aria-checked={voiceSettings.handsFreeReply}
+          aria-label="Hands-Free Auto-Listen"
+          onClick={() =>
+            updateVoiceSettings({
+              handsFreeReply: !voiceSettings.handsFreeReply,
             })
           }
         />

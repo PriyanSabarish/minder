@@ -1,24 +1,33 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { audioPlayer } from '../../adapters/audioPlayer';
-import { escalateTaskSnooze, speakClip } from '../../adapters/ttsController';
+import {
+  escalateTaskSnooze,
+  launchLivingCard,
+  speakClip,
+  unlockAudioForGesture,
+} from '../../adapters/ttsController';
 import { partitionTodayTasks } from '../../core/ordering';
 import { useRoastStore } from '../../core/store';
-import { GREETING_SCENARIOS } from '../../core/voicePacks';
+import { GREETING_SCENARIOS, getVoicePack } from '../../core/voicePacks';
 
 export function DemoTriggers() {
   const tasks = useRoastStore((s) => s.tasks);
   const promotedTaskId = useRoastStore((s) => s.promotedTaskId);
+  const voiceSettings = useRoastStore((s) => s.voiceSettings);
   const greetingScenarioIndex = useRoastStore((s) => s.greetingScenarioIndex);
   const triggerGreetingScenario = useRoastStore((s) => s.triggerGreetingScenario);
   const resetDemoState = useRoastStore((s) => s.resetDemoState);
+  const showMomBanner = useRoastStore((s) => s.showMomBanner);
   const setActiveView = useRoastStore((s) => s.setActiveView);
   const setToast = useRoastStore((s) => s.setToast);
 
-  const nonCarouselTasks = useMemo(
-    () => partitionTodayTasks(tasks, new Date(), 4, promotedTaskId).list,
+  const partitioned = useMemo(
+    () => partitionTodayTasks(tasks, new Date(), 4, promotedTaskId),
     [promotedTaskId, tasks],
   );
+  const nonCarouselTasks = partitioned.list;
+  const primaryCarouselTask = partitioned.carousel[0] ?? nonCarouselTasks[0] ?? null;
 
   const [selectedTaskId, setSelectedTaskId] = useState<string>('');
   const [snoozing, setSnoozing] = useState<boolean>(false);
@@ -72,6 +81,41 @@ export function DemoTriggers() {
     [setActiveView, triggerGreetingScenario],
   );
 
+  const handleFireMomBanner = useCallback(() => {
+    if (!primaryCarouselTask) {
+      setToast('No open tasks available.');
+      return;
+    }
+    const pack = getVoicePack(voiceSettings.packId);
+    const isGentle =
+      primaryCarouselTask.gentle_mode ||
+      primaryCarouselTask.roast_level === 'gentle' ||
+      voiceSettings.packId === 'gentle_only';
+    const isCalmReminder = !isGentle && primaryCarouselTask.snooze_count === 0;
+    const teaser = isGentle
+      ? pack.carouselReply('gentle').ui
+      : isCalmReminder
+        ? pack.calmPreview(primaryCarouselTask.title, null).ui
+        : pack.roastPreview(
+            primaryCarouselTask.title,
+            primaryCarouselTask.roast_level,
+          ).ui;
+    setActiveView('today');
+    showMomBanner({
+      taskId: primaryCarouselTask.id,
+      eyebrow: isGentle
+        ? 'Minder · Gentle check-in'
+        : isCalmReminder
+          ? 'Minder · Reminder'
+          : primaryCarouselTask.snooze_count >= 3
+            ? `Minder · ${primaryCarouselTask.snooze_count}x snoozed`
+            : 'Minder · Incoming nudge',
+      title: primaryCarouselTask.title,
+      teaser,
+      tone: isGentle ? 'gentle' : isCalmReminder ? 'reminder' : 'roast',
+    });
+  }, [primaryCarouselTask, setActiveView, setToast, showMomBanner, voiceSettings.packId]);
+
   const handleResetState = useCallback(async () => {
     if (resetting) {
       return;
@@ -80,7 +124,7 @@ export function DemoTriggers() {
     audioPlayer.stop();
     try {
       await resetDemoState();
-      setToast('Demo state reset (8 tasks restored).');
+      setToast('Demo state reset (10 tasks restored).');
     } catch (err) {
       setToast(
         err instanceof Error
@@ -100,15 +144,40 @@ export function DemoTriggers() {
     >
       <div className="hcard-hd">
         <h2>Fast Demo Triggers</h2>
-        <button
-          type="button"
-          className="ghost mini"
-          disabled={resetting}
-          onClick={() => void handleResetState()}
-          data-testid="btn-reset-demo"
-        >
-          {resetting ? 'Resetting…' : 'Reset state'}
-        </button>
+        <div className="seg">
+          <button
+            type="button"
+            className="ghost accent"
+            disabled={!primaryCarouselTask}
+            onClick={handleFireMomBanner}
+            data-testid="btn-fire-mom-banner"
+          >
+            Fire Mom Banner
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={!primaryCarouselTask}
+            onClick={() => {
+              if (primaryCarouselTask) {
+                unlockAudioForGesture();
+                void launchLivingCard(primaryCarouselTask.id, { spotlight: false });
+              }
+            }}
+            data-testid="btn-spotlight-card"
+          >
+            Spotlight Card
+          </button>
+          <button
+            type="button"
+            className="ghost mini"
+            disabled={resetting}
+            onClick={() => void handleResetState()}
+            data-testid="btn-reset-demo"
+          >
+            {resetting ? 'Resetting…' : 'Reset state'}
+          </button>
+        </div>
       </div>
 
       {/* Non-Carousel Task Dropdown + Snooze +1 (Escalate) */}
