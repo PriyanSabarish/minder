@@ -22,6 +22,15 @@ def _parse_bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_path(primary: str, fallback_env: str | None, default: Path) -> Path:
+    for name in (primary, fallback_env):
+        if name:
+            raw = os.getenv(name, "").strip()
+            if raw:
+                return Path(raw)
+    return default
+
+
 @dataclass(frozen=True)
 class Settings:
     sarvam_api_key: str = field(
@@ -73,18 +82,18 @@ class Settings:
     )
     distress_floor_threshold: float = 0.35
     audio_cache_dir: Path = field(
-        default_factory=lambda: Path(
-            os.getenv("AUDIO_CACHE_DIR", str(BACKEND_DIR / "audio_cache"))
+        default_factory=lambda: _env_path(
+            "TTS_CACHE_DIR", "AUDIO_CACHE_DIR", BACKEND_DIR / "audio_cache"
         )
     )
     sqlite_db_path: Path = field(
-        default_factory=lambda: Path(
-            os.getenv("SQLITE_DB_PATH", str(BACKEND_DIR / "data" / "roast_reminder.db"))
+        default_factory=lambda: _env_path(
+            "DATABASE_PATH", "SQLITE_DB_PATH", BACKEND_DIR / "data" / "roast_reminder.db"
         )
     )
     frontend_dist_dir: Path = field(
-        default_factory=lambda: Path(
-            os.getenv("FRONTEND_DIST_DIR", str(REPO_ROOT / "frontend" / "dist"))
+        default_factory=lambda: _env_path(
+            "FRONTEND_DIST_DIR", None, REPO_ROOT / "frontend" / "dist"
         )
     )
     cors_origins: tuple[str, ...] = (

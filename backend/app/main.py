@@ -176,7 +176,7 @@ def _mount_frontend_dist(app: FastAPI, dist_dir: Path) -> None:
                         "Service-Worker-Allowed": "/",
                     },
                 )
-            if full_path == "manifest.json":
+            if full_path in ("manifest.json", "manifest.webmanifest"):
                 return FileResponse(
                     candidate,
                     media_type="application/manifest+json",

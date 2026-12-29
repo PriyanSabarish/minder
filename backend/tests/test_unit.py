@@ -4852,6 +4852,94 @@ def test_insights_enriched_receipt_book_metrics_tamil_pre_filter_and_receipt_boo
     assert not tamil_re.search(rb.model_dump_json())
 
 
+# ---------------------------------------------------------------------------
+# Hugging Face Spaces / Single-Origin Container Deployment Tests
+# ---------------------------------------------------------------------------
+
+
+def test_health_endpoint_returns_200_and_allows_iframe(tmp_path: Path) -> None:
+    cfg = make_test_settings(tmp_path)
+    app = create_app(settings=cfg, enable_scheduler=False)
+    app.dependency_overrides[get_store] = lambda: SQLiteStore(cfg.sqlite_db_path)
+
+    with TestClient(app) as client:
+        resp = client.get("/api/health")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "models" in body
+    assert "x-frame-options" not in {k.lower() for k in resp.headers.keys()}
+
+
+def test_env_path_overrides_create_parent_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import get_settings
+
+    custom_db = tmp_path / "nested" / "db_dir" / "minder.db"
+    custom_cache = tmp_path / "nested" / "tts_cache_dir"
+    legacy_db = tmp_path / "legacy" / "legacy.db"
+    legacy_cache = tmp_path / "legacy" / "audio_cache"
+
+    assert not custom_db.parent.exists()
+    assert not custom_cache.exists()
+
+    monkeypatch.setenv("SQLITE_DB_PATH", str(legacy_db))
+    monkeypatch.setenv("AUDIO_CACHE_DIR", str(legacy_cache))
+    monkeypatch.setenv("DATABASE_PATH", str(custom_db))
+    monkeypatch.setenv("TTS_CACHE_DIR", str(custom_cache))
+
+    get_settings.cache_clear()
+    try:
+        cfg = get_settings()
+        assert cfg.sqlite_db_path == custom_db
+        assert cfg.audio_cache_dir == custom_cache
+        assert custom_db.parent.is_dir()
+        assert custom_cache.is_dir()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_single_origin_frontend_dist_serving(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<!doctype html><title>Minder</title>", encoding="utf-8")
+    (dist_dir / "manifest.json").write_text('{"name":"Minder","start_url":"/"}', encoding="utf-8")
+    (dist_dir / "sw.js").write_text("// sw", encoding="utf-8")
+
+    cfg = Settings(
+        sarvam_api_key="test-key",
+        audio_cache_dir=tmp_path / "audio_cache",
+        sqlite_db_path=tmp_path / "test.db",
+        frontend_dist_dir=dist_dir,
+    )
+    app = create_app(settings=cfg, enable_scheduler=False)
+    app.dependency_overrides[get_store] = lambda: SQLiteStore(cfg.sqlite_db_path)
+
+    with TestClient(app) as client:
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+        assert "Minder" in root_resp.text
+        assert "x-frame-options" not in {k.lower() for k in root_resp.headers.keys()}
+
+        manifest_resp = client.get("/manifest.json")
+        assert manifest_resp.status_code == 200
+        assert "application/manifest+json" in manifest_resp.headers["content-type"]
+
+        sw_resp = client.get("/sw.js")
+        assert sw_resp.status_code == 200
+        assert sw_resp.headers.get("service-worker-allowed") == "/"
+
+        spa_resp = client.get("/insights")
+        assert spa_resp.status_code == 200
+        assert "Minder" in spa_resp.text
+
+        missing_api = client.get("/api/does-not-exist")
+        assert missing_api.status_code == 404
+
+
+
 
 
 
